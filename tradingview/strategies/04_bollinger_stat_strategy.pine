@@ -1,0 +1,153 @@
+//@version=6
+// ============================================================================
+// Skill 4: bollinger_stat_regime — 布林带统计区间与背离拦截体系 (Backtest Strategy)
+// Source: 《布林线（珍藏版）》Ch 8, Ch 19, Ch 20, Ch 23
+// Constraints: Strict No-Repainting (barstate.isconfirmed), Commission + Slippage included
+// ============================================================================
+strategy("Skill 4 | Bollinger Stat Regime Strategy [No-Repaint]", shorttitle = "ST4 Bollinger", overlay = true,
+  initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
+  commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
+  pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false)
+
+// ── 1. Inputs ───────────────────────────────────────────────────────────────
+string grpBB       = "布林带与独立动量设置"
+int    bbLen       = input.int(20, "布林中轨周期", minval = 10, maxval = 60, group = grpBB)
+float  bbMult      = input.float(2.0, "标准差倍数", minval = 1.5, maxval = 3.0, step = 0.1, group = grpBB)
+string oscType     = input.string("RSI", "独立确认指标", options = ["RSI", "MFI"], group = grpBB)
+int    oscLen      = input.int(10, "确认指标周期", minval = 5, maxval = 25, group = grpBB)
+float  oscBullCfg  = input.float(60.0, "沿上轨强势确认阈值", minval = 50.0, maxval = 85.0, group = grpBB)
+float  oscBearCfg  = input.float(40.0, "沿下轨弱势确认阈值", minval = 15.0, maxval = 50.0, group = grpBB)
+int    divLookbk   = input.int(15, "W底/M顶因果背离回溯窗口", minval = 6, maxval = 30, group = grpBB)
+
+string grpRisk     = "风控、方向与回测区间"
+float  sarStep     = input.float(0.02, "SAR 步长", minval = 0.005, maxval = 0.05, step = 0.005, group = grpRisk)
+float  sarMax      = input.float(0.20, "SAR 上限", minval = 0.10, maxval = 0.40, step = 0.05, group = grpRisk)
+string tradeDir    = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpRisk)
+bool   useHardStop = input.bool(true, "启用盘中硬止损单 (strategy.exit)", group = grpRisk)
+bool   useDateFilt = input.bool(false, "启用回测时间段过滤", group = grpRisk)
+int    startTime   = input.time(timestamp("2020-01-01 00:00 +0000"), "开始日期", group = grpRisk)
+int    endTime     = input.time(timestamp("2030-01-01 00:00 +0000"), "结束日期", group = grpRisk)
+
+// ── 2. Unconditional Series Precomputation ──────────────────────────────────
+float eps    = 1e-10
+float mb     = ta.sma(close, bbLen)
+float stdev  = ta.stdev(close, bbLen)
+float ub     = mb + bbMult * stdev
+float lb     = mb - bbMult * stdev
+float bandW  = ub - lb
+float pctB   = bandW > eps ? (close - lb) / bandW : 0.5
+float mbSlp  = mb - mb[3]
+
+float rsiVal = ta.rsi(close, oscLen)
+float mfiVal = ta.mfi(hlc3, oscLen)
+float oscVal = oscType == "MFI" ? mfiVal : rsiVal
+
+float minPctBPrev = ta.lowest(pctB, divLookbk)[2]
+float maxPctBPrev = ta.highest(pctB, divLookbk)[2]
+float minOscPrev  = ta.lowest(oscVal, divLookbk)[2]
+float maxOscPrev  = ta.highest(oscVal, divLookbk)[2]
+
+float sarVal = ta.sar(sarStep, sarStep, sarMax)
+float atr14  = ta.atr(14)
+float lo6    = ta.lowest(low, 6)
+float hi6    = ta.highest(high, 6)
+float hi2Prv = ta.highest(high, 2)[1]
+
+bool wBottomRaw = not na(minPctBPrev) and (minPctBPrev < 0.0) and (pctB[1] < 0.20 or pctB < 0.25) and (pctB > minPctBPrev + 0.10) and (oscVal > oscVal[1]) and (oscVal > minOscPrev + 3.0) and (close > open)
+bool mTopDiv    = not na(maxPctBPrev) and (maxPctBPrev > 1.0) and (pctB >= 0.85 or pctB[1] >= 0.90) and (oscVal < maxOscPrev - 3.0) and (oscVal < oscVal[1]) and (close < hi2Prv)
+bool mTopRaw    = mTopDiv or ((pctB > 0.95) and (oscVal < 55.0) and (oscVal < oscVal[1]))
+
+bool healthyBull = not mTopRaw and (
+  (pctB > 0.55 and pctB < 0.95 and mbSlp >= 0 and oscVal >= 50.0) or
+  (pctB >= 0.95 and oscVal >= oscBullCfg and oscVal >= oscVal[1] - 2.0))
+
+bool healthyBear = not wBottomRaw and (
+  (pctB < 0.45 and pctB > 0.05 and mbSlp <= 0 and oscVal <= 50.0) or
+  (pctB <= 0.05 and oscVal <= oscBearCfg and oscVal <= oscVal[1] + 2.0))
+
+bool inWindow   = not useDateFilt or (time >= startTime and time <= endTime)
+bool allowLong  = tradeDir == "Both" or tradeDir == "Long Only"
+bool allowShort = tradeDir == "Both" or tradeDir == "Short Only"
+
+// ── 3. Confirmed-Bar State Machine & Order Execution ────────────────────────
+var int   state       = 0
+var float activeStopL = na
+var float activeStopS = na
+
+if barstate.isconfirmed
+    int prevState = state
+    int sigKind   = 0
+
+    if mTopRaw
+        state := -1
+        sigKind := 2
+    else if wBottomRaw
+        state := 1
+        sigKind := 2
+    else if healthyBull
+        state := 1
+        sigKind := 1
+    else if healthyBear
+        state := -1
+        sigKind := 1
+    else
+        if state == 1 and (pctB < 0.45 or (sarVal > close and pctB < 0.50))
+            state := 0
+        else if state == -1 and (pctB > 0.55 or (sarVal < close and pctB > 0.50))
+            state := 0
+
+    float sarLongRef  = sarVal < close ? sarVal : lb
+    float sarShortRef = sarVal > close ? sarVal : ub
+
+    // Close on exit to neutral
+    if state == 0 and strategy.position_size > 0
+        strategy.close("Long", comment = "BB-Neutral")
+        activeStopL := na
+    if state == 0 and strategy.position_size < 0
+        strategy.close("Short", comment = "BB-Neutral")
+        activeStopS := na
+
+    // Close opposing position if direction disabled
+    if state == -1 and strategy.position_size > 0 and not allowShort
+        strategy.close("Long", comment = mTopRaw ? "M-Top-Exit" : "BB-BearExit")
+        activeStopL := na
+    if state == 1 and strategy.position_size < 0 and not allowLong
+        strategy.close("Short", comment = wBottomRaw ? "W-Bot-Exit" : "BB-BullExit")
+        activeStopS := na
+
+    // Entries on transition
+    if inWindow
+        if state == 1 and prevState != 1 and allowLong and strategy.position_size <= 0
+            if strategy.position_size < 0
+                strategy.close("Short", comment = "Rev-to-L")
+            strategy.entry("Long", strategy.long, comment = sigKind == 2 ? "W-Bot-L" : "BB-Bull")
+            activeStopL := sigKind == 2 ? math.max(lo6 - 0.2 * atr14, sarLongRef) : math.max(mb - 0.5 * atr14, sarLongRef)
+            activeStopS := na
+        else if state == -1 and prevState != -1 and allowShort and strategy.position_size >= 0
+            if strategy.position_size > 0
+                strategy.close("Long", comment = "Rev-to-S")
+            strategy.entry("Short", strategy.short, comment = sigKind == 2 ? "M-Top-S" : "BB-Bear")
+            activeStopS := sigKind == 2 ? math.min(hi6 + 0.2 * atr14, sarShortRef) : math.min(mb + 0.5 * atr14, sarShortRef)
+            activeStopL := na
+
+    // Trail stop dynamically while in position
+    if strategy.position_size > 0 and not na(activeStopL)
+        float dynL = math.max(mb - 0.5 * atr14, sarLongRef)
+        if dynL > activeStopL and dynL < close
+            activeStopL := dynL
+    if strategy.position_size < 0 and not na(activeStopS)
+        float dynS = math.min(mb + 0.5 * atr14, sarShortRef)
+        if dynS < activeStopS and dynS > close
+            activeStopS := dynS
+
+if useHardStop and strategy.position_size > 0 and not na(activeStopL)
+    strategy.exit("SL-Long", from_entry = "Long", stop = activeStopL)
+if useHardStop and strategy.position_size < 0 and not na(activeStopS)
+    strategy.exit("SL-Short", from_entry = "Short", stop = activeStopS)
+
+// ── 4. Visual Reference ─────────────────────────────────────────────────────
+plot(ub, "BB Upper", color = color.new(color.blue, 45))
+plot(mb, "BB Middle", color = color.new(color.orange, 45))
+plot(lb, "BB Lower", color = color.new(color.blue, 45))
+plot(strategy.position_size > 0 ? activeStopL : na, "Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size < 0 ? activeStopS : na, "Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)

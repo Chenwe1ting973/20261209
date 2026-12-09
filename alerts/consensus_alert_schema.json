@@ -1,0 +1,71 @@
+{
+  "description": "TradingView Master Consensus Engine dynamic alert() JSON schema & examples (Stage 5)",
+  "schema": {
+    "event": "string (constant: MASTER_CONSENSUS)",
+    "secret": "string (optional shared secret for webhook_relay.py authentication)",
+    "symbol": "string (exchange-qualified symbol, e.g. NASDAQ:NVDA)",
+    "ticker": "string (bare ticker, e.g. NVDA)",
+    "timeframe": "string (TradingView interval code: 5, 60, D)",
+    "trigger_time_utc": "string (ISO-8601 UTC bar close timestamp)",
+    "direction": "string (BUY | SELL)",
+    "option_bias": "string (CALL_OR_LONG | PUT_OR_SHORT)",
+    "price": "number (confirmed bar close price)",
+    "votes": "integer (number of agreeing enabled schools)",
+    "active_schools": "integer (total enabled schools)",
+    "weighted_votes": "number (sum of weights of agreeing schools)",
+    "net_score": "number (weighted composite score in [-100, +100])",
+    "agreeing_schools": "string[] (subset of: turtle_donchian, minervini_vcp, sperandeo_123_2b, bollinger_stat, coulling_vpa)",
+    "stop_loss": "number (synthesized consensus reference stop-loss price)",
+    "stop_distance_pct": "number (percentage distance between close price and stop_loss)",
+    "vote_mode": "string (COUNT | WEIGHTED)"
+  },
+  "examples": {
+    "buy_signal": {
+      "event": "MASTER_CONSENSUS",
+      "secret": "CHANGE_ME_STRONG_SECRET",
+      "symbol": "NASDAQ:NVDA",
+      "ticker": "NVDA",
+      "timeframe": "60",
+      "trigger_time_utc": "2026-12-09T15:30:00Z",
+      "direction": "BUY",
+      "option_bias": "CALL_OR_LONG",
+      "price": 142.85,
+      "votes": 4,
+      "active_schools": 5,
+      "weighted_votes": 4.00,
+      "net_score": 76.4,
+      "agreeing_schools": [
+        "turtle_donchian",
+        "minervini_vcp",
+        "sperandeo_123_2b",
+        "coulling_vpa"
+      ],
+      "stop_loss": 138.90,
+      "stop_distance_pct": 2.77,
+      "vote_mode": "COUNT"
+    },
+    "sell_signal": {
+      "event": "MASTER_CONSENSUS",
+      "secret": "CHANGE_ME_STRONG_SECRET",
+      "symbol": "NASDAQ:TSLA",
+      "ticker": "TSLA",
+      "timeframe": "5",
+      "trigger_time_utc": "2026-12-09T16:05:00Z",
+      "direction": "SELL",
+      "option_bias": "PUT_OR_SHORT",
+      "price": 348.20,
+      "votes": 3,
+      "active_schools": 5,
+      "weighted_votes": 3.00,
+      "net_score": -68.5,
+      "agreeing_schools": [
+        "sperandeo_123_2b",
+        "bollinger_stat",
+        "coulling_vpa"
+      ],
+      "stop_loss": 353.60,
+      "stop_distance_pct": 1.55,
+      "vote_mode": "COUNT"
+    }
+  }
+}

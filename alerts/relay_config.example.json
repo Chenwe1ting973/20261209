@@ -1,0 +1,22 @@
+{
+  "listen_host": "0.0.0.0",
+  "listen_port": 8787,
+  "webhook_path": "/webhook/tradingview",
+  "shared_secret": "CHANGE_ME_STRONG_SECRET",
+  "channels": {
+    "feishu": {
+      "enabled": false,
+      "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_FEISHU_TOKEN",
+      "sign_secret": ""
+    },
+    "telegram": {
+      "enabled": false,
+      "bot_token": "123456789:YOUR_TELEGRAM_BOT_TOKEN",
+      "chat_id": "-1001234567890"
+    },
+    "wecom": {
+      "enabled": false,
+      "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=YOUR_WECOM_KEY"
+    }
+  }
+}

@@ -1,0 +1,176 @@
+//@version=6
+// ============================================================================
+// Skill 1: turtle_donchian_trend — 海龟唐奇安通道趋势跟踪 (Indicator)
+// Source: 《海龟交易法则》(Way of the Turtle), 附录《原版海龟交易法则》PDF p.245-267
+// Constraints: Strict No-Repainting (barstate.isconfirmed + shifted channels)
+// Output Contract: vote {-1, 0, +1}, score [-100, +100], trigger {-1, 0, +1}, stopLong, stopShort
+// ============================================================================
+indicator("Skill 1 | Turtle Donchian Trend [No-Repaint]", shorttitle = "SK1 Turtle", overlay = true, max_labels_count = 500)
+
+// ── 1. Inputs ───────────────────────────────────────────────────────────────
+string grpCore    = "核心通道与系统设置"
+string systemMode = input.string("S1_20_10", "海龟系统模式", options = ["S1_20_10", "S2_55_20", "Custom"], group = grpCore)
+int    customEnt  = input.int(20, "自定义入场周期 (Custom)", minval = 5, maxval = 120, group = grpCore)
+int    customExt  = input.int(10, "自定义退出周期 (Custom)", minval = 3, maxval = 60, group = grpCore)
+int    failsafeLen = input.int(55, "S1 保障性突破周期", minval = 20, maxval = 120, group = grpCore)
+bool   useS1Filter = input.bool(true, "启用 S1 上次盈利跳过过滤", group = grpCore)
+
+string grpRisk    = "波动率 N 与止损设置"
+int    atrLen     = input.int(20, "海龟 N 值 (ATR 周期)", minval = 5, maxval = 50, group = grpRisk)
+float  stopNMult  = input.float(2.0, "初始止损倍数 (N)", minval = 0.5, maxval = 4.0, step = 0.25, group = grpRisk)
+
+string grpVis     = "视觉与信息面板"
+bool   showCh     = input.bool(true, "显示唐奇安通道与退出轨", group = grpVis)
+bool   showStop   = input.bool(true, "显示当前参考止损线", group = grpVis)
+bool   showTable  = input.bool(true, "显示右上角状态卡片", group = grpVis)
+
+// ── 2. Unconditional Series Precomputation (Zero Future Data) ───────────────
+int entryLen = systemMode == "S1_20_10" ? 20 : (systemMode == "S2_55_20" ? 55 : customEnt)
+int exitLen  = systemMode == "S1_20_10" ? 10 : (systemMode == "S2_55_20" ? 20 : customExt)
+
+float nVal     = ta.atr(atrLen)
+float uEntry   = ta.highest(high, entryLen)[1]
+float dEntry   = ta.lowest(low, entryLen)[1]
+float uExit    = ta.highest(high, exitLen)[1]
+float dExit    = ta.lowest(low, exitLen)[1]
+float uFs      = ta.highest(high, failsafeLen)[1]
+float dFs      = ta.lowest(low, failsafeLen)[1]
+
+bool rawLong   = not na(uEntry) and close > uEntry
+bool rawShort  = not na(dEntry) and close < dEntry
+bool fsLong    = not na(uFs) and close > uFs
+bool fsShort   = not na(dFs) and close < dFs
+
+// ── 3. Confirmed-Bar State Machine (Zero Repainting) ────────────────────────
+// Virtual S1 breakout tracker (PDF p.258)
+var int   virtDir      = 0
+var float virtEntryPx  = na
+var float virtEntryN   = na
+var bool  lastS1Win    = false
+
+// Actual skill state
+var int   state        = 0
+var float entryPx      = na
+var float entryN       = na
+var int   lastTrigger  = 0
+
+int triggerNow = 0
+
+if barstate.isconfirmed
+    // Step A: Evaluate triggers BEFORE updating virtual S1 filter for current bar
+    bool applyFilter = (systemMode == "S1_20_10") and useS1Filter
+    bool bullTrig = applyFilter ? ((rawLong and not lastS1Win) or fsLong) : rawLong
+    bool bearTrig = applyFilter ? ((rawShort and not lastS1Win) or fsShort) : rawShort
+
+    // Step B: Check exits on existing position
+    bool longExitHit  = state == 1 and ((not na(dExit) and close < dExit) or (not na(entryPx) and not na(entryN) and close <= entryPx - stopNMult * entryN))
+    bool shortExitHit = state == -1 and ((not na(uExit) and close > uExit) or (not na(entryPx) and not na(entryN) and close >= entryPx + stopNMult * entryN))
+
+    int prevState = state
+
+    if state == 1 and longExitHit and not bearTrig
+        state := 0
+        entryPx := na
+        entryN := na
+    else if state == -1 and shortExitHit and not bullTrig
+        state := 0
+        entryPx := na
+        entryN := na
+
+    if bullTrig and state != 1
+        state := 1
+        entryPx := close
+        entryN := nVal
+    else if bearTrig and state != -1
+        state := -1
+        entryPx := close
+        entryN := nVal
+
+    if state == 1 and prevState != 1
+        triggerNow := 1
+    else if state == -1 and prevState != -1
+        triggerNow := -1
+    else
+        triggerNow := 0
+    lastTrigger := triggerNow
+
+    // Step C: Update virtual S1 tracker (independent of actual skipped trades)
+    if virtDir == 1
+        bool virtStopHit = not na(virtEntryPx) and not na(virtEntryN) and close <= virtEntryPx - stopNMult * virtEntryN
+        bool virtChExit  = not na(dExit) and close < dExit
+        if virtStopHit
+            lastS1Win := false
+            virtDir := 0
+        else if virtChExit
+            lastS1Win := close > virtEntryPx
+            virtDir := 0
+    else if virtDir == -1
+        bool virtStopHit = not na(virtEntryPx) and not na(virtEntryN) and close >= virtEntryPx + stopNMult * virtEntryN
+        bool virtChExit  = not na(uExit) and close > uExit
+        if virtStopHit
+            lastS1Win := false
+            virtDir := 0
+        else if virtChExit
+            lastS1Win := close < virtEntryPx
+            virtDir := 0
+
+    if virtDir == 0
+        if rawLong
+            virtDir := 1
+            virtEntryPx := close
+            virtEntryN := nVal
+        else if rawShort
+            virtDir := -1
+            virtEntryPx := close
+            virtEntryN := nVal
+
+// ── 4. Standardized Outputs (Consensus Contract) ────────────────────────────
+int   vote    = state
+int   trigger = barstate.isconfirmed ? triggerNow : 0
+float eps     = 1e-10
+float midCh   = (not na(uEntry) and not na(dEntry)) ? (uEntry + dEntry) * 0.5 : close
+float halfCh  = (not na(uEntry) and not na(dEntry)) ? math.max((uEntry - dEntry) * 0.5, eps) : eps
+float safeN   = math.max(nz(nVal, eps), eps)
+
+float score = 0.0
+if vote == 1
+    score := math.max(20.0, math.min(100.0, 50.0 + 25.0 * (close - nz(uEntry, close)) / safeN))
+else if vote == -1
+    score := math.max(-100.0, math.min(-20.0, -50.0 - 25.0 * (nz(dEntry, close) - close) / safeN))
+else
+    score := math.max(-30.0, math.min(30.0, 30.0 * (close - midCh) / halfCh))
+
+float stopLong  = vote == 1 ? math.max(nz(entryPx, close) - stopNMult * nz(entryN, nVal), nz(dExit, close - stopNMult * nVal)) : math.max(close - stopNMult * nVal, nz(dExit, close - stopNMult * nVal))
+float stopShort = vote == -1 ? math.min(nz(entryPx, close) + stopNMult * nz(entryN, nVal), nz(uExit, close + stopNMult * nVal)) : math.min(close + stopNMult * nVal, nz(uExit, close + stopNMult * nVal))
+
+// ── 5. Visual Plots ─────────────────────────────────────────────────────────
+plot(showCh ? uEntry : na, "Entry Upper", color = color.new(color.teal, 30), linewidth = 1)
+plot(showCh ? dEntry : na, "Entry Lower", color = color.new(color.red, 30), linewidth = 1)
+plot(showCh ? dExit : na, "Long Exit Lower", color = color.new(color.orange, 60), style = plot.style_stepline)
+plot(showCh ? uExit : na, "Short Exit Upper", color = color.new(color.purple, 60), style = plot.style_stepline)
+
+plot(showStop and vote == 1 ? stopLong : na, "Active Long Stop", color = color.new(color.lime, 0), style = plot.style_linebr, linewidth = 2)
+plot(showStop and vote == -1 ? stopShort : na, "Active Short Stop", color = color.new(color.fuchsia, 0), style = plot.style_linebr, linewidth = 2)
+
+plotshape(trigger == 1, "Turtle Buy", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.small, text = "T-BUY")
+plotshape(trigger == -1, "Turtle Sell", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.small, text = "T-SELL")
+
+// ── 6. Status Table & Alerts ────────────────────────────────────────────────
+var table hud = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.gray)
+if showTable and barstate.islast
+    string vTxt = vote == 1 ? "看多 (+1)" : (vote == -1 ? "看空 (-1)" : "观望 (0)")
+    color  vCol = vote == 1 ? color.lime : (vote == -1 ? color.red : color.silver)
+    float  refS = vote == -1 ? stopShort : stopLong
+    table.cell(hud, 0, 0, "Skill 1 | 海龟唐奇安", text_color = color.white, text_size = size.small)
+    table.cell(hud, 1, 0, systemMode, text_color = color.aqua, text_size = size.small)
+    table.cell(hud, 0, 1, "当前投票", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 1, vTxt, text_color = vCol, text_size = size.small)
+    table.cell(hud, 0, 2, "强度分", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 2, str.tostring(score, "#.1"), text_color = vCol, text_size = size.small)
+    table.cell(hud, 0, 3, "参考止损位", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 3, str.tostring(refS, format.mintick), text_color = color.yellow, text_size = size.small)
+    table.cell(hud, 0, 4, "S1过滤跳过态", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 4, (systemMode == "S1_20_10" and useS1Filter and lastS1Win) ? "待55破" : "正常", text_color = color.orange, text_size = size.small)
+
+alertcondition(trigger == 1, "Turtle Confirmed Buy", "Skill 1 Turtle BUY confirmed on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(trigger == -1, "Turtle Confirmed Sell", "Skill 1 Turtle SELL confirmed on {{ticker}} ({{interval}}) at {{close}}")

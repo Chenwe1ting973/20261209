@@ -1,0 +1,209 @@
+//@version=6
+// ============================================================================
+// Skill 5: coulling_vpa_effort — 威科夫-库林量价投入产出分析 (Indicator)
+// Source: 《量价分析》(A Complete Guide to Volume Price Analysis), Ch 4, 5, 6, 7 (PDF p.56-180)
+// Constraints: Strict No-Repainting (barstate.isconfirmed + causal 3-bar isolated pivots)
+// Output Contract: vote {-1, 0, +1}, score [-100, +100], trigger {-1, 0, +1}, stopLong, stopShort
+// ============================================================================
+indicator("Skill 5 | Coulling VPA Effort vs Result [No-Repaint]", shorttitle = "SK5 VPA", overlay = true, max_labels_count = 500)
+
+// ── 1. Inputs ───────────────────────────────────────────────────────────────
+string grpVpa      = "量价相对阈值设置 (第4/6章)"
+int    volLen      = input.int(20, "相对成交量基准均线周期", minval = 10, maxval = 50, group = grpVpa)
+int    atrLen      = input.int(14, "振幅基准 ATR 周期", minval = 5, maxval = 30, group = grpVpa)
+float  volHighM    = input.float(1.30, "放量阈值 (volRatio >=)", minval = 1.05, maxval = 2.0, step = 0.05, group = grpVpa)
+float  volUltraM   = input.float(1.80, "极高放量阈值 (止跌/止涨)", minval = 1.40, maxval = 3.0, step = 0.10, group = grpVpa)
+float  volLowM     = input.float(0.80, "缩量/无量陷阱阈值 (volRatio <)", minval = 0.40, maxval = 0.95, step = 0.05, group = grpVpa)
+float  wideSprM    = input.float(1.10, "宽幅 K 线阈值 (range/ATR >=)", minval = 0.80, maxval = 1.60, step = 0.05, group = grpVpa)
+float  narrowSprM  = input.float(0.70, "窄幅 K 线阈值 (range/ATR <=)", minval = 0.40, maxval = 0.90, step = 0.05, group = grpVpa)
+
+string grpState    = "油轮惯性压力与投票设置"
+int    trendCtxLen = input.int(10, "趋势定位短期均线周期", minval = 5, maxval = 30, group = grpState)
+float  vpaDecay    = input.float(0.75, "压力衰减系数 (油轮惯性)", minval = 0.50, maxval = 0.90, step = 0.05, group = grpState)
+float  voteThresh  = input.float(25.0, "投票触发门槛 (|score| >=)", minval = 10.0, maxval = 60.0, step = 5.0, group = grpState)
+
+string grpVis      = "视觉与信息面板"
+bool   showSR      = input.bool(true, "显示孤立支点天花板/地板", group = grpVis)
+bool   showStop    = input.bool(true, "显示参考止损位", group = grpVis)
+bool   showTable   = input.bool(true, "显示右上角状态卡片", group = grpVis)
+
+// ── 2. Unconditional Series Precomputation (Zero Future Data) ───────────────
+float eps      = 1e-10
+float volSma   = ta.sma(volume, volLen)
+float atr14    = ta.atr(atrLen)
+float trendMa  = ta.sma(close, trendCtxLen)
+bool  hasVol   = not na(volume) and not na(volSma) and volSma > eps
+float volRatio = hasVol ? (volume / volSma) : 1.0
+
+bool isVolLow   = hasVol and volRatio < volLowM
+bool isVolHigh  = hasVol and volRatio >= volHighM
+bool isVolUltra = hasVol and volRatio >= volUltraM
+
+float barRange   = math.max(high - low, eps)
+float barBody    = math.abs(close - open)
+float spreadRat  = atr14 > eps ? (barRange / atr14) : 1.0
+float bodyPct    = barBody / barRange
+float upperWickP = (high - math.max(open, close)) / barRange
+float lowerWickP = (math.min(open, close) - low) / barRange
+float closePos   = (close - low) / barRange
+
+bool inDowntrend = not na(trendMa[1]) and close[1] < trendMa[1] and close[1] < close[4]
+bool inUptrend   = not na(trendMa[1]) and close[1] > trendMa[1] and close[1] > close[4]
+
+// Causal 3-bar isolated pivots (Ch 7, PDF p.165): confirmed at bar t for bar t-1
+bool isoHigh = high[1] > high[2] and high[1] > high and low[1] > low[2] and low[1] > low
+bool isoLow  = low[1] < low[2] and low[1] < low and high[1] < high[2] and high[1] < high
+
+// ── 3. Confirmed-Bar VPA Event Scoring & Supertanker Pressure ───────────────
+var float rCeil       = na
+var float sFloor      = na
+var float vpaPressure = 0.0
+var int   state       = 0
+var string lastEvent  = "中性"
+
+int triggerNow = 0
+
+if barstate.isconfirmed
+    // Save prior ceiling/floor for breakout check BEFORE updating with current bar's pivot
+    float prevCeil  = rCeil
+    float prevFloor = sFloor
+
+    if isoHigh
+        rCeil := high[1]
+    if isoLow
+        sFloor := low[1]
+
+    float impulse = 0.0
+    string evTag  = "常规"
+    bool trapBull = false
+    bool trapBear = false
+
+    if hasVol
+        // 1. Validated Wide Bullish / Bearish Effort (Ch 4 p.62/75, Ch 6 p.140)
+        bool validBullBar = close > open and spreadRat >= wideSprM and bodyPct >= 0.55 and closePos >= 0.70 and isVolHigh
+        bool validBearBar = close < open and spreadRat >= wideSprM and bodyPct >= 0.55 and closePos <= 0.30 and isVolHigh
+        if validBullBar
+            impulse += 45.0
+            evTag := "放量真阳"
+        if validBearBar
+            impulse -= 45.0
+            evTag := "放量真阴"
+
+        // 2. Stopping Volume / Bullish Hammer (Ch 6 p.131-135, p.147-150)
+        bool stoppingVol = inDowntrend and lowerWickP >= 0.45 and closePos >= 0.55 and isVolHigh
+        if stoppingVol
+            impulse += isVolUltra ? 65.0 : 50.0
+            evTag := "放量止跌"
+
+        // 3. Topping Volume / Shooting Star / Hanging Man (Ch 6 p.124-131, p.145-151)
+        bool shootStar  = upperWickP >= 0.45 and closePos <= 0.45
+        bool hangingMan = lowerWickP >= 0.50 and bodyPct <= 0.30
+        bool toppingVol = inUptrend and (shootStar or hangingMan) and isVolHigh
+        if toppingVol
+            impulse -= isVolUltra ? 65.0 : 50.0
+            evTag := "放量止涨"
+
+        // 4. High-Volume Narrow-Spread Absorption Anomaly (Ch 4 p.69, Ch 6 p.143-145)
+        bool narrowUltra = (spreadRat <= narrowSprM or bodyPct <= 0.25) and isVolUltra and not stoppingVol and not toppingVol
+        if narrowUltra
+            if inDowntrend
+                impulse += 35.0
+                evTag := "低位高量吸筹"
+            else if inUptrend
+                impulse -= 35.0
+                evTag := "高位高量滞涨"
+
+        // 5. Low-Volume Wide-Spread Trap Anomaly (Ch 4 p.64-66, Ch 6 p.143)
+        trapBull := close > open and spreadRat >= wideSprM and bodyPct >= 0.55 and isVolLow
+        trapBear := close < open and spreadRat >= wideSprM and bodyPct >= 0.55 and isVolLow
+        if trapBull
+            impulse -= 25.0
+            evTag := "无量诱多陷阱"
+        if trapBear
+            impulse += 25.0
+            evTag := "无量诱空陷阱"
+
+        // 6. Validated Range Breakout vs Low-Volume Fakeout (Ch 7 p.171-176)
+        bool brokeUp = not na(prevCeil) and close > prevCeil and close[1] <= prevCeil
+        bool brokeDn = not na(prevFloor) and close < prevFloor and close[1] >= prevFloor
+        if brokeUp
+            if isVolHigh
+                impulse += 55.0
+                evTag := "放量真上破"
+            else if isVolLow
+                impulse -= 20.0
+                trapBull := true
+                evTag := "缩量伪上破"
+        if brokeDn
+            if isVolHigh
+                impulse -= 55.0
+                evTag := "放量真下破"
+            else if isVolLow
+                impulse += 20.0
+                trapBear := true
+                evTag := "缩量伪下破"
+
+        impulse := math.max(-100.0, math.min(100.0, impulse))
+        vpaPressure := math.max(-100.0, math.min(100.0, vpaDecay * vpaPressure + impulse))
+        if evTag != "常规"
+            lastEvent := evTag
+    else
+        vpaPressure := 0.0
+        lastEvent := "无成交量"
+
+    int prevState = state
+    if not hasVol
+        state := 0
+    else if vpaPressure >= voteThresh and not trapBull
+        state := 1
+    else if vpaPressure <= -voteThresh and not trapBear
+        state := -1
+    else
+        state := 0
+
+    if state == 1 and prevState != 1
+        triggerNow := 1
+    else if state == -1 and prevState != -1
+        triggerNow := -1
+    else
+        triggerNow := 0
+
+// ── 4. Standardized Outputs (Consensus Contract) ────────────────────────────
+int   vote    = state
+int   trigger = barstate.isconfirmed ? triggerNow : 0
+float score   = vpaPressure
+
+float fallbackStopL = low - 1.5 * atr14
+float fallbackStopS = high + 1.5 * atr14
+float stopLong      = (not na(sFloor) and sFloor < close) ? math.max(sFloor - 0.25 * atr14, close - 2.0 * atr14) : fallbackStopL
+float stopShort     = (not na(rCeil) and rCeil > close) ? math.min(rCeil + 0.25 * atr14, close + 2.0 * atr14) : fallbackStopS
+
+// ── 5. Visual Plots ─────────────────────────────────────────────────────────
+plot(showSR ? rCeil : na, "VPA Resistance Ceiling", color = color.new(color.red, 50), style = plot.style_stepline)
+plot(showSR ? sFloor : na, "VPA Support Floor", color = color.new(color.teal, 50), style = plot.style_stepline)
+
+plot(showStop and vote == 1 ? stopLong : na, "Active Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(showStop and vote == -1 ? stopShort : na, "Active Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+
+plotshape(trigger == 1, "VPA Bull Confirmed", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.small, text = "VPA+")
+plotshape(trigger == -1, "VPA Bear Confirmed", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.small, text = "VPA-")
+
+// ── 6. Status Table & Alerts ────────────────────────────────────────────────
+var table hud = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.gray)
+if showTable and barstate.islast
+    string vTxt = vote == 1 ? "看多 (+1)" : (vote == -1 ? "看空 (-1)" : "观望 (0)")
+    color  vCol = vote == 1 ? color.lime : (vote == -1 ? color.red : color.silver)
+    float  refS = vote == -1 ? stopShort : stopLong
+    table.cell(hud, 0, 0, "Skill 5 | 威科夫 VPA", text_color = color.white, text_size = size.small)
+    table.cell(hud, 1, 0, lastEvent, text_color = color.aqua, text_size = size.small)
+    table.cell(hud, 0, 1, "当前投票", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 1, vTxt, text_color = vCol, text_size = size.small)
+    table.cell(hud, 0, 2, "累计压力分", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 2, str.tostring(score, "#.1"), text_color = vCol, text_size = size.small)
+    table.cell(hud, 0, 3, "相对量比", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 3, str.tostring(volRatio, "#.2") + "x", text_color = isVolHigh ? color.lime : (isVolLow ? color.orange : color.silver), text_size = size.small)
+    table.cell(hud, 0, 4, "参考止损位", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 1, 4, str.tostring(refS, format.mintick), text_color = color.yellow, text_size = size.small)
+
+alertcondition(trigger == 1, "VPA Bullish Confirmed", "Skill 5 VPA BUY confirmed on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(trigger == -1, "VPA Bearish Confirmed", "Skill 5 VPA SELL confirmed on {{ticker}} ({{interval}}) at {{close}}")
