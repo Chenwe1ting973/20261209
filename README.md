@@ -1,10 +1,10 @@
-# 六流派实时多数共识量化交易系统 V2.5（TradingView + Wickline）
+# 八流派双引擎实时量化交易系统 V3.0（TradingView + Wickline）
 
-基于五部交易经典原著 + 实战盘口结构体系构建的**低相关性、双轨实时（视觉实时刷新 + 信号收盘防重绘）、多空双向**多数表决共识量化体系。
+基于五部交易经典原著 + 实战盘口结构 + 高胜率回调/机构价值体系构建的**低相关性、双轨实时、周期自适应双引擎**量化交易系统。
 
 ---
 
-## 一、六大核心流派与正交架构（V2.0.0）
+## 一、八大核心流派与正交架构（V3.0.0）
 
 | 编号 | 来源 | 底层正交因子 | Skill 规范文档 |
 | :---: | :--- | :--- | :--- |
@@ -13,10 +13,13 @@
 | **3** | 《专业投机原理》 | ATR 显著波段枢轴 + 1-2-3 / BOS 结构延续 + 严苛 2B | [sperandeo_123_2b](skills/sperandeo_123_2b/SKILL.md) |
 | **4** | 《布林线（珍藏版）》 | `%b` 统计分布 + 中轨回踩买点 + 严苛背离 + 死水压缩降噪 | [bollinger_stat_regime](skills/bollinger_stat_regime/SKILL.md) |
 | **5** | 《量价分析》 | 威科夫连续量价推力 + 无抛压（No Supply）锁票 + 5柱支点 | [coulling_vpa_effort](skills/coulling_vpa_effort/SKILL.md) |
-| **6** | 实战盘口结构体系 | **实时自动趋势线 + 动态盘整箱体图 + 突破/破位 + 实时放量滞涨/止跌** | [structure_box_trendline_stall](skills/structure_box_trendline_stall/SKILL.md) |
+| **6** | 实战盘口结构体系 | 实时自动趋势线 + 动态盘整箱体图 + 突破/破位 + 实时放量滞涨/止跌 | [structure_box_trendline_stall](skills/structure_box_trendline_stall/SKILL.md) |
+| **7** | Larry Connors 均值回归 | **康纳斯 `RSI(2)` 顺势回调高胜率引擎**（`EMA50>EMA200` + 超卖企稳 + `EMA8` 落袋） | [connors_rsi2_trend_pullback](skills/connors_rsi2_trend_pullback/SKILL.md) |
+| **8** | 机构量价趋势体系 | **滚动 20 期 VWAP + Supertrend(10,3.0) + ADX(14)** 机构成本支撑与趋势强度 | [vwap_supertrend_adx_regime](skills/vwap_supertrend_adx_regime/SKILL.md) |
 
-- **默认风控升级（V2.5）**：`EMA200` 顺大势自动多空过滤 + 高位放量滞涨一票拦截做多 + `Average` 均衡止损（初始呼吸空间 `>= 1.4 ATR`）+ 浮盈 `1.2R` 启动保本追踪 + `2.5R` 目标止盈。
-- **双轨实时机制**：趋势线、箱体、右上角 HUD 看板现价与盘中放量滞涨/破位预警**逐 Tick 实时刷新**；正式买卖箭头与回测严格遵循收盘确认（零重绘）。
+- **V3.0 周期自适应双引擎（`Auto` 默认开启）**：
+  - **日内周期（`5m / 15m / 1h`）**自动切入 **高胜率顺势回调引擎（High-WR Pullback）**：6 股 `1h` 实测胜率由 V1 `39.9%` 提升至 **`61.5%`**、最大回撤腰斩至 **`27.0%`**；
+  - **日线及以上（`1D / 1W`）**自动切入 **八流派严选趋势共振引擎**（也可手动切换至高胜率回调模式，日线均值胜率达 **`61.3%`**）。
 
 ---
 

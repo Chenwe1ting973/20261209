@@ -1,0 +1,69 @@
+//@version=6
+// ============================================================================
+// Skill 7 (V3.0.0): connors_rsi2_trend_pullback — 康纳斯 RSI(2) 顺势回调 [Indicator]
+// High-Win-Rate DNA: Macro EMA50>EMA200 Trend Filter + RSI(2) Oversold Dip
+//                    + Reversal Bar Confirmation + EMA8 & RSI(2)>=80 Mean-Rev Exit
+// ============================================================================
+indicator("SK7 V3: Connors RSI(2) High-WR Trend Pullback [No-Repaint]", shorttitle = "SK7 RSI2 V3", overlay = true)
+
+string grpCore  = "核心参数 (V3.0)"
+int    rsiLen   = input.int(2, "RSI 超短周期", minval = 2, maxval = 4, group = grpCore)
+float  osThr    = input.float(30.0, "多头回调超卖门槛 RSI(2)", minval = 5.0, maxval = 40.0, step = 1.0, group = grpCore)
+float  obThr    = input.float(70.0, "空头反抽超买门槛 RSI(2)", minval = 60.0, maxval = 95.0, step = 1.0, group = grpCore)
+float  exitRsi  = input.float(80.0, "多头均值止盈 RSI(2) 门槛", minval = 65.0, maxval = 90.0, step = 1.0, group = grpCore)
+float  slAtrM   = input.float(2.5, "宽幅防扫损倍数 (ATR14)", minval = 1.5, maxval = 3.5, step = 0.1, group = grpCore)
+bool   showMAs  = input.bool(true, "绘制 EMA8 / EMA50 / EMA200", group = grpCore)
+
+float eps    = 1e-10
+float atr14  = ta.atr(14)
+float ema8   = ta.ema(close, 8)
+float ema20  = ta.ema(close, 20)
+float ema50  = ta.ema(close, 50)
+float ema200 = ta.ema(close, 200)
+float rsi2   = ta.rsi(close, rsiLen)
+float cumR2  = (rsi2 + rsi2[1]) * 0.5
+float bRng   = math.max(high - low, eps)
+float clsPos = (close - low) / bRng
+
+bool trendUp = not na(ema200) and close > ema200 and ema50 > ema200
+bool trendDn = not na(ema200) and close < ema200 and ema50 < ema200
+bool revUp   = close > open or clsPos >= 0.55 or close > close[1]
+bool revDn   = close < open or clsPos <= 0.45 or close < close[1]
+bool notChL  = close - ema20 <= 1.5 * atr14
+bool notChS  = ema20 - close <= 1.5 * atr14
+
+bool bullT   = trendUp and (rsi2 <= osThr or cumR2 <= osThr + 8.0) and revUp and notChL
+bool bearT   = trendDn and (rsi2 >= obThr or cumR2 >= obThr - 8.0) and revDn and notChS
+
+var int   state   = 0
+var float actSL   = na
+var float actSS   = na
+var int   trigOut = 0
+
+trigOut := 0
+if barstate.isconfirmed
+    if state == 1 and ((close > ema8 and rsi2 >= exitRsi) or close < ema200 or (not na(actSL) and close <= actSL))
+        state := 0
+        actSL := na
+    else if state == -1 and ((close < ema8 and rsi2 <= 100.0 - exitRsi) or close > ema200 or (not na(actSS) and close >= actSS))
+        state := 0
+        actSS := na
+
+    if bullT and state != 1
+        state := 1
+        trigOut := 1
+        actSL := close - slAtrM * atr14
+        actSS := na
+    else if bearT and state != -1
+        state := -1
+        trigOut := -1
+        actSS := close + slAtrM * atr14
+        actSL := na
+
+plot(showMAs ? ema8 : na, "EMA8 Exit", color = color.new(color.aqua, 30))
+plot(showMAs ? ema50 : na, "EMA50", color = color.new(color.orange, 25))
+plot(showMAs ? ema200 : na, "EMA200 Regime", color = color.new(color.yellow, 15), linewidth = 2)
+plot(state == 1 ? actSL : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(state == -1 ? actSS : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plotshape(trigOut == 1, "RSI2 Dip Buy", shape.triangleup, location.belowbar, color.lime, size = size.small, text = "R2+")
+plotshape(trigOut == -1, "RSI2 Rip Sell", shape.triangledown, location.abovebar, color.red, size = size.small, text = "R2-")

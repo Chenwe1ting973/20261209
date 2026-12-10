@@ -31,6 +31,8 @@ SCHOOL_LABELS = {
     "bollinger_stat": "布林回踩/背离 V2",
     "coulling_vpa": "威科夫VPA V2",
     "box_trendline_stall": "趋势线/箱体/放量滞涨",
+    "connors_rsi2": "康纳斯RSI(2)回调",
+    "vwap_supertrend_adx": "滚动VWAP/Supertrend/ADX",
 }
 
 

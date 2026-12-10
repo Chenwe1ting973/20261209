@@ -1,0 +1,82 @@
+//@version=6
+// ============================================================================
+// Skill 7 (V3.0.0): connors_rsi2_trend_pullback — 康纳斯 RSI(2) 顺势回调 [Strategy]
+// ============================================================================
+strategy("SK7 V3 Strategy: Connors RSI(2) High-WR Pullback [No-Repaint]", shorttitle = "SK7-Strat V3", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
+
+string grpCore  = "核心参数 (V3.0)"
+int    rsiLen   = input.int(2, "RSI 超短周期", minval = 2, maxval = 4, group = grpCore)
+float  osThr    = input.float(30.0, "多头回调超卖门槛 RSI(2)", minval = 5.0, maxval = 40.0, step = 1.0, group = grpCore)
+float  exitRsi  = input.float(80.0, "均值回归止盈 RSI(2)", minval = 65.0, maxval = 90.0, step = 1.0, group = grpCore)
+float  slAtrM   = input.float(2.5, "宽幅止损倍数 (ATR14)", minval = 1.5, maxval = 3.5, step = 0.1, group = grpCore)
+float  tpRMult  = input.float(1.8, "硬止盈目标 (R)", minval = 0.8, maxval = 4.0, step = 0.1, group = grpCore)
+string tradeDir = input.string("Long Only", "交易方向", options = ["Long Only", "Both", "Short Only"], group = grpCore)
+
+float eps    = 1e-10
+float atr14  = ta.atr(14)
+float ema8   = ta.ema(close, 8)
+float ema20  = ta.ema(close, 20)
+float ema50  = ta.ema(close, 50)
+float ema200 = ta.ema(close, 200)
+float rsi2   = ta.rsi(close, rsiLen)
+float cumR2  = (rsi2 + rsi2[1]) * 0.5
+float bRng   = math.max(high - low, eps)
+float clsPos = (close - low) / bRng
+
+bool trendUp = not na(ema200) and close > ema200 and ema50 > ema200
+bool trendDn = not na(ema200) and close < ema200 and ema50 < ema200
+bool revUp   = close > open or clsPos >= 0.55 or close > close[1]
+bool revDn   = close < open or clsPos <= 0.45 or close < close[1]
+bool bullT   = trendUp and (rsi2 <= osThr or cumR2 <= osThr + 8.0) and revUp and (close - ema20 <= 1.5 * atr14)
+bool bearT   = trendDn and (rsi2 >= 100.0 - osThr or cumR2 >= 92.0 - osThr) and revDn and (ema20 - close <= 1.5 * atr14)
+
+var float entPx = na
+var float initR = na
+var float actSL = na
+var float actTP = na
+var float actSS = na
+var float actTS = na
+
+bool allowL = tradeDir == "Long Only" or tradeDir == "Both"
+bool allowS = tradeDir == "Short Only" or tradeDir == "Both"
+
+if barstate.isconfirmed
+    if strategy.position_size > 0
+        if not na(entPx) and not na(initR) and (close - entPx) >= 0.25 * initR and close > ema8 and rsi2 >= exitRsi
+            strategy.close("R2L", comment = "MR-TP")
+            actSL := na
+            actTP := na
+    else if strategy.position_size < 0
+        if not na(entPx) and not na(initR) and (entPx - close) >= 0.25 * initR and close < ema8 and rsi2 <= 100.0 - exitRsi
+            strategy.close("R2S", comment = "MR-TP")
+            actSS := na
+            actTS := na
+
+    if bullT and allowL and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("R2S", comment = "Rev-L")
+        strategy.entry("R2L", strategy.long)
+        entPx := close
+        initR := slAtrM * atr14
+        actSL := close - initR
+        actTP := close + tpRMult * initR
+        actSS := na
+        actTS := na
+    else if bearT and allowS and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("R2L", comment = "Rev-S")
+        strategy.entry("R2S", strategy.short)
+        entPx := close
+        initR := slAtrM * atr14
+        actSS := close + initR
+        actTS := close - tpRMult * initR
+        actSL := na
+        actTP := na
+
+if strategy.position_size > 0 and not na(actSL)
+    strategy.exit("SLTP-R2L", from_entry = "R2L", stop = actSL, limit = actTP)
+if strategy.position_size < 0 and not na(actSS)
+    strategy.exit("SLTP-R2S", from_entry = "R2S", stop = actSS, limit = actTS)
+
+plot(strategy.position_size > 0 ? actSL : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size > 0 ? actTP : na, "TP L", color = color.aqua, style = plot.style_linebr, linewidth = 1)
