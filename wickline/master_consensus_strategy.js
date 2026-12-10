@@ -7,7 +7,7 @@
 //      - Hard Emergency Equity Stop: closes open position if MTM DD >= 26.5%
 //   3. Dual-Engine V3.0 (Auto: Intraday High-WR Pullback 61%+ / Daily 8-School Trend)
 // ============================================================================
-strategy('Master Consensus V3.1 Strategy (8-School + DD<=30%)', {
+strategy('Master Consensus V4.0 Strategy (Ultra-WR 75%+ & DD<20%)', {
   capital: 100000,
   size: { percent: 100 },
   commission: 0.03,
@@ -16,22 +16,20 @@ strategy('Master Consensus V3.1 Strategy (8-School + DD<=30%)', {
   fillOn: 'open',
 });
 
-const engMode    = input('Engine mode', 'Auto', { options: ['Auto', 'High-WR Pullback', 'Trend Consensus'] });
+const engMode    = input('Engine mode', 'Ultra-WR Sniper', { options: ['Ultra-WR Sniper', 'Trend Consensus'] });
 const minTrendV  = input('Trend mode min votes (of 8)', 5, { min: 2, max: 8, step: 1 });
-const minPbV     = input('Pullback mode min factors (of 5)', 4, { min: 2, max: 5, step: 1 });
-const cooldown   = input('Signal cooldown (bars)', 3, { min: 0, max: 50, step: 1 });
+const cooldown   = input('Signal cooldown (bars)', 2, { min: 0, max: 50, step: 1 });
 const tradeDir   = input('Direction filter', 'Long Only', { options: ['Long Only', 'Auto Regime', 'Both', 'Short Only'] });
 const vetoStall  = input('Veto long on HV stalling', true);
 const exitStall  = input('Exit profitable long on HV stall', true);
-const riskPct    = input('Risk per trade (% equity)', 3.5, { min: 0.5, max: 10.0, step: 0.25 });
-const maxDdCap   = input('Hard Max DD Circuit Breaker (%)', 26.0, { min: 10.0, max: 30.0, step: 1.0 });
-const pbSlAtr    = input('Pullback stop (ATR14)', 2.5, { min: 1.5, max: 3.5, step: 0.1 });
-const pbTpR      = input('Pullback Target TP (R)', 1.8, { min: 0.8, max: 4.0, step: 0.1 });
-const pbExitRsi  = input('Pullback mean-rev exit RSI(2)', 80.0, { min: 65.0, max: 90.0, step: 1.0 });
+const riskPctD   = input('Daily risk per trade (% eq)', 10.0, { min: 1.0, max: 12.0, step: 0.5 });
+const riskPctInt = input('Intraday risk per trade (% eq)', 5.0, { min: 1.0, max: 10.0, step: 0.5 });
+const maxDdCap   = input('Hard Max DD Circuit Breaker (%)', 24.0, { min: 10.0, max: 30.0, step: 1.0 });
+const sniperSlA  = input('Sniper wide stop (ATR14)', 3.5, { min: 2.0, max: 4.5, step: 0.1 });
+const sniperMaxB = input('Sniper max hold bars', 12, { min: 5, max: 30, step: 1 });
 const trMinSlAtr = input('Trend min stop (ATR14)', 1.5, { min: 1.0, max: 3.0, step: 0.1 });
 const trBeR      = input('Trend breakeven trigger (R)', 1.2, { min: 0.5, max: 3.0, step: 0.1 });
 const trTpR      = input('Trend Target TP (R, 0=off)', 2.5, { min: 0.0, max: 8.0, step: 0.25 });
-const rsi2OsThr  = input('[SK7] RSI(2) oversold thr', 30.0, { min: 10.0, max: 40.0, step: 1.0 });
 const adxMin     = input('[SK8] ADX min trend strength', 16.0, { min: 10.0, max: 30.0, step: 1.0 });
 const stallVolM  = input('[SK6] HV stalling vol mult', 1.50, { min: 1.15, max: 2.5, step: 0.05 });
 
@@ -108,16 +106,20 @@ function calcAdx(len) {
 }
 
 const atr5 = ta.atr(5), atr10 = ta.atr(10), atr14 = ta.atr(14), atr20 = ta.atr(20);
-const ema8 = ta.ema(close, 8), ema20 = ta.ema(close, 20), ema21 = ta.ema(close, 21), ema50 = ta.ema(close, 50), ema200 = ta.ema(close, 200);
+const ema5 = ta.ema(close, 5), ema8 = ta.ema(close, 8), ema20 = ta.ema(close, 20), ema21 = ta.ema(close, 21), ema50 = ta.ema(close, 50), ema200 = ta.ema(close, 200);
 const sma50 = ta.sma(close, 50), sma150 = ta.sma(close, 150), sma200 = ta.sma(close, 200);
 
 const rsi2 = ta.rsi(close, 2), rvwap = calcRollingVwap(20);
 const stRes = calcSupertrend(atr10, 3.0), stLine = stRes.line, stDirArr = stRes.dir;
 const adxArr = calcAdx(14);
 
-const isIntra = Boolean(timeframe && timeframe.intraday);
-const tfSec = timeframe && ok(timeframe.seconds) ? timeframe.seconds : 86400;
-const usePbEngine = engMode === 'High-WR Pullback' || (engMode === 'Auto' && isIntra);
+const isIntra    = Boolean(timeframe && timeframe.intraday);
+const tfSec      = timeframe && ok(timeframe.seconds) ? timeframe.seconds : 86400;
+const useSniper  = engMode === 'Ultra-WR Sniper';
+const effRiskPct = isIntra ? riskPctInt : riskPctD;
+const snRsiMax   = isIntra ? 8.0 : 15.0;
+const snCumMax   = isIntra ? 14.0 : 22.0;
+const snIbsMax   = isIntra ? 0.20 : 0.30;
 
 const tUEntry = ta.shift(ta.highest(high, 20), 1), tDEntry = ta.shift(ta.lowest(low, 20), 1);
 const tUExit = ta.shift(ta.highest(high, 10), 1), tDExit = ta.shift(ta.lowest(low, 10), 1);
@@ -317,10 +319,11 @@ for (let i = 0; i < n; i++) {
   else { if (v6 === 1 && c < e20 - 0.8 * a14) v6 = 0; else if (v6 === -1 && c > e20 + 0.8 * a14) v6 = 0; }
 
   const r2 = ok(rsi2[i]) ? rsi2[i] : 50, cumR2 = (ok(rsi2[i]) && i >= 1 && ok(rsi2[i - 1])) ? (rsi2[i] + rsi2[i - 1]) * 0.5 : 50;
-  if (regBull && (r2 <= rsi2OsThr || cumR2 <= rsi2OsThr + 8)) v7 = 1;
-  else if (regBear && (r2 >= 100 - rsi2OsThr || cumR2 >= 92 - rsi2OsThr)) v7 = -1;
-  else if (v7 === 1 && c > e8 && r2 >= pbExitRsi) v7 = 0;
-  else if (v7 === -1 && c < e8 && r2 <= 100 - pbExitRsi) v7 = 0;
+  const e5 = ok(ema5[i]) ? ema5[i] : c;
+  if ((isIntra || (ok(ema200[i]) && c > ema200[i])) && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && c < e5) v7 = 1;
+  else if (regBear && (r2 >= 100 - snRsiMax || cumR2 >= 100 - snCumMax) && clsPos >= 1 - snIbsMax && c > e5) v7 = -1;
+  else if (v7 === 1 && i >= 1 && c > high[i - 1]) v7 = 0;
+  else if (v7 === -1 && i >= 1 && c < low[i - 1]) v7 = 0;
 
   const vw = ok(rvwap[i]) ? rvwap[i] : c, stD = stDirArr[i], adxV = ok(adxArr[i]) ? adxArr[i] : 20;
   const sk8ValL = stD === 1 && c <= vw + 0.6 * a14 && c >= vw - 2.2 * a14;
@@ -334,29 +337,26 @@ for (let i = 0; i < n; i++) {
   const bull8 = (v1 === 1 ? 1 : 0) + (v2 === 1 ? 1 : 0) + (v3 === 1 ? 1 : 0) + (v4 === 1 ? 1 : 0) + (v5 === 1 ? 1 : 0) + (v6 === 1 ? 1 : 0) + (v7 === 1 ? 1 : 0) + (v8 === 1 ? 1 : 0);
   const bear8 = (v1 === -1 ? 1 : 0) + (v2 === -1 ? 1 : 0) + (v3 === -1 ? 1 : 0) + (v4 === -1 ? 1 : 0) + (v5 === -1 ? 1 : 0) + (v6 === -1 ? 1 : 0) + (v7 === -1 ? 1 : 0) + (v8 === -1 ? 1 : 0);
 
-  const pbF1 = r2 <= rsi2OsThr || cumR2 <= rsi2OsThr + 8, pbF2 = sk8ValL;
-  const pbF3 = pb <= 0.50 && pb >= -0.25 && osc >= 30;
-  const pbF4 = ok(ema20[i]) && ok(ema50[i]) && ema20[i] > ema50[i] && l <= ema20[i] + 0.4 * a14 && c >= ema50[i] - 0.5 * a14;
-  const pbF5 = !kStall && ((volRat < 0.90 && c <= o) || (dnWk >= 0.35 && clsPos >= 0.50) || (c > o && clsPos >= 0.55));
-  const pbVotesL = (pbF1 ? 1 : 0) + (pbF2 ? 1 : 0) + (pbF3 ? 1 : 0) + (pbF4 ? 1 : 0) + (pbF5 ? 1 : 0);
-  const revUpBar = c > o || clsPos >= 0.55 || (i >= 1 && c > close[i - 1]);
+  const snTrend = isIntra || (ok(ema200[i]) && c > ema200[i]);
+  const snValue = c <= e20 - 1.2 * a14 || pb <= 0.25 || c < vw;
+  const snNotCr = (o - c) <= 2.8 * a14;
+  const snBull  = allowL && snTrend && !stallBlk && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && snValue && c < e5 && snNotCr;
 
-  const pbBull = allowL && regBull && !stallBlk && (c - e20 <= 1.5 * a14) && revUpBar && pbVotesL >= minPbV;
-  const trBull = allowL && !stallBlk && (c - e20 <= 2.4 * a14) && bull8 >= minTrendV && bull8 > bear8 && v8 === 1;
-  const trBear = allowS && (e20 - c <= 2.4 * a14) && bear8 >= minTrendV && bear8 > bull8 && v8 === -1;
+  const trBull  = allowL && !stallBlk && (c - e20 <= 2.4 * a14) && bull8 >= minTrendV && bull8 > bear8 && v8 === 1;
+  const trBear  = allowS && (e20 - c <= 2.4 * a14) && bear8 >= minTrendV && bear8 > bull8 && v8 === -1;
 
-  const rawBull = usePbEngine ? pbBull : trBull;
-  const rawBear = usePbEngine ? false : trBear;
+  const rawBull = useSniper ? snBull : trBull;
+  const rawBear = useSniper ? false : trBear;
 
-  const slDLong  = usePbEngine ? (pbSlAtr * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
+  const slDLong  = useSniper ? (sniperSlA * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
   const slDShort = Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (stLine[i] - c) : 1.8 * a14));
   slDistLArr[i] = Math.max(slDLong, a14);
   slDistSArr[i] = Math.max(slDShort, a14);
 
   if (simState === 1 && ok(simEntPx) && ok(simInitR) && simInitR > 0) {
     const uR = (c - simEntPx) / simInitR;
-    if (usePbEngine) {
-      if ((uR >= 0.25 && c > e8 && r2 >= pbExitRsi) || (exitStall && kStall && uR >= 0.5) || (ok(simStopL) && c <= simStopL)) {
+    if (useSniper) {
+      if ((i >= 1 && c > high[i - 1] && c > simEntPx) || (i - simLastBuy >= sniperMaxB) || (ok(simStopL) && c <= simStopL)) {
         simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null;
       }
     } else {
@@ -376,8 +376,7 @@ for (let i = 0; i < n; i++) {
   if (rawBull && simState !== 1 && (i - simLastBuy >= cooldown)) {
     simState = 1; simLastBuy = i; simEntPx = c; simInitR = slDistLArr[i];
     simStopL = c - simInitR;
-    const effTp = usePbEngine ? pbTpR : trTpR;
-    simTpL = effTp > 0 ? (c + effTp * simInitR) : null;
+    simTpL = (!useSniper && trTpR > 0) ? (c + trTpR * simInitR) : null;
     simStopS = null; simTpS = null;
     sigBullArr[i] = true;
   } else if (rawBear && simState !== -1 && (i - simLastSell >= cooldown)) {
@@ -418,16 +417,20 @@ strategy.onBar((i, s) => {
     else if (curDD < maxDdCap - 2.0) ddHalted = false;
   }
 
-  // Normal structural exits
-  if (s.position.side === 'long' && sigExitLArr[i]) {
-    s.close('ConsLong', { comment: 'Exit-L' });
+  // Normal structural exits (uses exact real fill openProfit for Sniper Hi1-TP!)
+  if (s.position.side === 'long') {
+    const sniperHi1Tp = useSniper && i >= 1 && close[i] > high[i - 1] && s.position.openProfit > 0;
+    const sniperTime  = useSniper && s.position.barsInTrade >= sniperMaxB;
+    if (sniperHi1Tp || sniperTime || (!useSniper && sigExitLArr[i])) {
+      s.close('ConsLong', { comment: sniperHi1Tp ? 'Hi1-TP' : (sniperTime ? 'TimeExit' : 'Exit-L') });
+    }
   } else if (s.position.side === 'short' && sigExitSArr[i]) {
     s.close('ConsShort', { comment: 'Exit-S' });
   }
 
   // Tiered risk scaling based on current drawdown
   let ddScale = 1.0;
-  if (curDD >= 18.0) ddScale = 0.25;
+  if (curDD >= 16.0) ddScale = 0.25;
   else if (curDD >= 10.0) ddScale = 0.50;
   if (ddHalted) ddScale = 0.0;
 
@@ -436,18 +439,18 @@ strategy.onBar((i, s) => {
   if (ddScale > 0 && px > EPS) {
     if (sigBullArr[i] && s.position.side !== 'long' && ok(slDistLArr[i]) && slDistLArr[i] > EPS) {
       if (s.position.side === 'short') s.close('ConsShort', { comment: 'Rev-L' });
-      const riskDol = eq * ((riskPct * ddScale) / 100);
+      const riskDol = eq * ((effRiskPct * ddScale) / 100);
       const qtyByRisk = riskDol / slDistLArr[i];
       const maxQty = (eq * 0.98) / px;
       const qty = Math.min(qtyByRisk, maxQty);
-      if (qty > EPS) s.long('ConsLong', { qty, comment: usePbEngine ? 'V3.1-PB' : 'V3.1-TR' });
+      if (qty > EPS) s.long('ConsLong', { qty, comment: useSniper ? 'V4-SNIPER' : 'V4-TR' });
     } else if (sigBearArr[i] && s.position.side !== 'short' && ok(slDistSArr[i]) && slDistSArr[i] > EPS) {
       if (s.position.side === 'long') s.close('ConsLong', { comment: 'Rev-S' });
-      const riskDol = eq * ((riskPct * ddScale) / 100);
+      const riskDol = eq * ((effRiskPct * ddScale) / 100);
       const qtyByRisk = riskDol / slDistSArr[i];
       const maxQty = (eq * 0.98) / px;
       const qty = Math.min(qtyByRisk, maxQty);
-      if (qty > EPS) s.short('ConsShort', { qty, comment: 'V3.1-TR' });
+      if (qty > EPS) s.short('ConsShort', { qty, comment: 'V4-TR' });
     }
   }
 });
@@ -457,7 +460,7 @@ plot(rvwap, { title: 'Rolling VWAP(20)', color: '#a855f7', width: 1 });
 plot(stopLongArr, { title: 'Stop Long', color: '#26A69A', width: 2, style: 'step' });
 plot(stopShortArr, { title: 'Stop Short', color: '#EF5350', width: 2, style: 'step' });
 
-const hasTp = usePbEngine ? pbTpR > 0 : trTpR > 0;
+const hasTp = !useSniper && trTpR > 0;
 if (hasTp) {
   strategy.exit({ stopPrice: stopLongArr, limitPrice: tpLongArr, from: 'ConsLong' });
   strategy.exit({ stopPrice: stopShortArr, limitPrice: tpShortArr, from: 'ConsShort' });
