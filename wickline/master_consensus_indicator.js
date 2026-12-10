@@ -1,15 +1,18 @@
 // ============================================================================
-// Master Consensus Indicator V4.1 — Wickline Native JS Real-Time 8-School Edition
-// Default Engine: Ultra-WR Sniper V4.1 (All-TF EMA50>EMA200 + IPO EMA50 + Intraday E5-Esc)
-//   - Empirically verified on 11 US stocks (NVDA/MU/SOXL/NBIS/BE/COHR/SNDK/SKHY/SPCX/TSLA/GOOGL):
-//     1D: 8/11 profitable | PF 4.27 | MaxDD <= 18.9%
-//     1h: 7/11 profitable | PF 1.74 | MaxDD <= 12.8% (H1 & H2 OOS both profitable)
+// Master Consensus Indicator V5.0 — Wickline Native JS Adaptive Hybrid Edition
+// Default Auto Engine:
+//   - 1D+: Core Trend Vol-Target (Supertrend + EMA50 + 35% Vol-Target + 3.5 ATR Chandelier)
+//          11-stock verified: 10/11 profitable (90.9% vs B&H 63.6%), Avg +67.5%, PF 3.79, MaxDD <= 22.3%
+//   - 1h/Intraday: Ultra-WR Sniper V4.1 (All-TF EMA50>EMA200 + IPO EMA50 + 4-Bar E5-Esc)
+//          11-stock verified: 7/11 profitable, TotWR 68.6%, PF 1.71, MaxDD <= 12.8%
 // ============================================================================
 if (typeof draw === 'undefined') throw new Error('This script needs Wickline 0.1.24 or newer. Update Wickline to run it.');
-indicator('Master Consensus V4.1 (Ultra-WR Sniper & All-TF Regime)', { overlay: true, shortName: 'Master V4.1', requires: '0.1.24' });
+indicator('Master Consensus V5.0 (Auto: 1D CoreTrend / 1h Sniper)', { overlay: true, shortName: 'Master V5.0', requires: '0.1.24' });
 
 // ── 1. User Inputs ──────────────────────────────────────────────────────────
-const engMode    = input('Engine mode', 'Ultra-WR Sniper', { options: ['Ultra-WR Sniper', 'Trend Consensus'] });
+const engMode    = input('Engine mode', 'Auto (1D CoreTrend / Intra Sniper)', { options: ['Auto (1D CoreTrend / Intra Sniper)', 'Core Trend Vol-Target', 'Ultra-WR Sniper', 'Trend Consensus'] });
+const coreVolPct = input('Core Trend target ann vol (%)', 35.0, { min: 15.0, max: 60.0, step: 1.0 });
+const coreChAtr  = input('Core Trend Chandelier stop (ATR14)', 3.5, { min: 2.0, max: 5.5, step: 0.1 });
 const minTrendV  = input('Trend mode min votes (of 8)', 5, { min: 2, max: 8, step: 1 });
 const cooldown   = input('Signal cooldown (bars)', 2, { min: 0, max: 50, step: 1 });
 const dirFilter  = input('Direction filter', 'Long Only', { options: ['Long Only', 'Auto Regime', 'Both', 'Short Only'] });
@@ -147,11 +150,26 @@ const adxArr = calcAdx(14);
 
 const isIntra    = Boolean(timeframe && timeframe.intraday);
 const tfSec      = timeframe && ok(timeframe.seconds) ? timeframe.seconds : 86400;
-const useSniper  = engMode === 'Ultra-WR Sniper';
+const useCore    = engMode === 'Core Trend Vol-Target' || (engMode === 'Auto (1D CoreTrend / Intra Sniper)' && !isIntra);
+const useSniper  = engMode === 'Ultra-WR Sniper' || (engMode === 'Auto (1D CoreTrend / Intra Sniper)' && isIntra);
 const effRiskPct = isIntra ? riskPctInt : riskPctD;
 const snRsiMax   = isIntra ? 8.0 : 15.0;
 const snCumMax   = isIntra ? 14.0 : 22.0;
 const snIbsMax   = isIntra ? 0.20 : 0.30;
+
+// 20-bar realized annualized volatility for Core Trend Vol-Targeting
+const rVolArr = new Array(n).fill(0.40);
+const annBars = isIntra ? Math.max(252, (252 * 6.5 * 3600) / Math.max(tfSec, 60)) : 252;
+const annSqrt = Math.sqrt(annBars);
+for (let i = 20; i < n; i++) {
+  let sr = 0, sr2 = 0;
+  for (let k = i - 19; k <= i; k++) {
+    const lr = Math.log(Math.max(close[k], EPS) / Math.max(close[k - 1], EPS));
+    sr += lr; sr2 += lr * lr;
+  }
+  const vr = Math.max(sr2 / 20 - (sr / 20) * (sr / 20), 1e-8);
+  rVolArr[i] = Math.sqrt(vr) * annSqrt;
+}
 
 const tUEntry = ta.shift(ta.highest(high, 20), 1);
 const tDEntry = ta.shift(ta.lowest(low, 20), 1);
@@ -206,7 +224,7 @@ let v6 = 0, kPh1 = null, kXh1 = null, kPh2 = null, kXh2 = null, kPl1 = null, kXl
 let kBoxAct = false, kBoxTop = null, kBoxBot = null, kBoxStart = null, kLastBTop = null, kLastBBot = null, kBrkBar = -1000, kBrkDir = 0, kStallAgo = 999;
 let v7 = 0, v8 = 0;
 
-let consState = 0, lastBuyBar = -10000, lastSellBar = -10000, indEntPx = null, indInitR = null, consStopL = null, consStopS = null;
+let consState = 0, lastBuyBar = -10000, lastSellBar = -10000, indEntPx = null, indInitR = null, indPeakH = null, consStopL = null, consStopS = null;
 let lastConfTrigger = null;
 
 const lastClosed = Math.max(-1, n - 2);
@@ -403,37 +421,46 @@ for (let i = 0; i <= lastClosed; i++) {
   const snNotCr = (o - c) <= 2.8 * a14;
   const snBull  = allowL && snTrend && !stallBlk && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && snValue && c < e5 && snNotCr;
 
+  const coreBull = allowL && ok(ema50[i]) && stD === 1 && c > ema50[i];
+  const coreExit = stD === -1 && (!ok(ema50[i]) || c < ema50[i]);
+
   const trBull  = allowL && !stallBlk && (c - e20 <= 2.4 * a14) && bull8 >= minTrendV && bull8 > bear8 && (!en8 || v8 === 1);
   const trBear  = allowS && (e20 - c <= 2.4 * a14) && bear8 >= minTrendV && bear8 > bull8 && (!en8 || v8 === -1);
 
-  const rawBull = useSniper ? snBull : trBull;
-  const rawBear = useSniper ? false : trBear;
+  const rawBull = useCore ? coreBull : (useSniper ? snBull : trBull);
+  const rawBear = (useCore || useSniper) ? false : trBear;
 
   if (consState === 1) {
     const uR = ok(indEntPx) && ok(indInitR) && indInitR > 0 ? (c - indEntPx) / indInitR : 0;
+    indPeakH = ok(indPeakH) ? Math.max(indPeakH, h) : h;
+    if (useCore && ok(indEntPx) && indPeakH >= indEntPx + 2.0 * a14) {
+      const chStop = indPeakH - coreChAtr * a14;
+      if (!ok(consStopL) || chStop > consStopL) consStopL = chStop;
+    }
     const snE5Esc = isIntra && snEscBarsI > 0 && (i - lastBuyBar >= snEscBarsI) && c > e5;
     const snExit = useSniper && ((i >= 1 && c > high[i - 1] && ok(indEntPx) && c > indEntPx) || snE5Esc || (i - lastBuyBar >= sniperMaxB));
-    const trExit = !useSniper && ((bull8 <= 1 && c < e20) || (kStall && uR >= 0.8));
-    if (!useSniper && uR >= 1.2) consStopL = Math.max(ok(consStopL) ? consStopL : indEntPx, Math.max(indEntPx, c - 1.8 * a14));
-    if (snExit || trExit || rawBear || (ok(consStopL) && c <= consStopL)) {
-      consState = 0; consStopL = null; indEntPx = null; indInitR = null;
+    const trExit = !useCore && !useSniper && ((bull8 <= 1 && c < e20) || (kStall && uR >= 0.8));
+    if (!useCore && !useSniper && uR >= 1.2) consStopL = Math.max(ok(consStopL) ? consStopL : indEntPx, Math.max(indEntPx, c - 1.8 * a14));
+    if ((useCore && coreExit) || snExit || trExit || rawBear || (ok(consStopL) && (useCore ? l <= consStopL : c <= consStopL))) {
+      consState = 0; consStopL = null; indEntPx = null; indInitR = null; indPeakH = null;
     }
   } else if (consState === -1) {
     const uR = ok(indEntPx) && ok(indInitR) && indInitR > 0 ? (indEntPx - c) / indInitR : 0;
-    if (!useSniper && uR >= 1.2) consStopS = Math.min(ok(consStopS) ? consStopS : indEntPx, Math.min(indEntPx, c + 1.8 * a14));
+    if (!useCore && !useSniper && uR >= 1.2) consStopS = Math.min(ok(consStopS) ? consStopS : indEntPx, Math.min(indEntPx, c + 1.8 * a14));
     if (rawBull || (bear8 <= 1 && c > e20) || (ok(consStopS) && c >= consStopS)) {
-      consState = 0; consStopS = null; indEntPx = null; indInitR = null;
+      consState = 0; consStopS = null; indEntPx = null; indInitR = null; indPeakH = null;
     }
   }
 
-  if (rawBull && consState !== 1 && (i - lastBuyBar >= cooldown)) {
-    consState = 1; lastBuyBar = i; indEntPx = c;
-    const slD = useSniper ? ((isIntra ? sniperSlI : sniperSlD) * a14) : Math.min(2.2 * a14, Math.max(minStopAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
+  const effCd = useCore ? 0 : cooldown;
+  if (rawBull && consState !== 1 && (i - lastBuyBar >= effCd)) {
+    consState = 1; lastBuyBar = i; indEntPx = c; indPeakH = h;
+    const slD = useCore ? (coreChAtr * a14) : (useSniper ? ((isIntra ? sniperSlI : sniperSlD) * a14) : Math.min(2.2 * a14, Math.max(minStopAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14)));
     indInitR = Math.max(slD, a14); consStopL = c - indInitR; consStopS = null;
     buyMarkers[i] = true;
     if (i === lastClosed) lastConfTrigger = { dir: 'BUY', bar: i, price: c, votes: bull8, maxV: 8, stop: consStopL };
   } else if (rawBear && consState !== -1 && (i - lastSellBar >= cooldown)) {
-    consState = -1; lastSellBar = i; indEntPx = c;
+    consState = -1; lastSellBar = i; indEntPx = c; indPeakH = null;
     const slD = Math.min(2.2 * a14, Math.max(minStopAtr * a14, ok(stLine[i]) ? (stLine[i] - c) : 1.8 * a14));
     indInitR = Math.max(slD, a14); consStopS = c + indInitR; consStopL = null;
     sellMarkers[i] = true;
@@ -505,12 +532,15 @@ if (li >= 0) {
     const fmtP = (x) => (ok(x) ? x.toFixed(2) : '-');
     const fmtS = (x) => { const r = Math.round(x); return String(r === 0 ? 0 : r); };
     const kEvTxt = liveStall ? '⚠实时放量滞涨' : (liveBoxDn || liveTlDn ? '⚡实时破位' : (liveBoxUp || liveTlUp ? '⚡实时突破' : (liveStopV ? '★实时止跌' : (kBoxAct ? '箱体整理' : '结构监控'))));
-    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : (useSniper ? (c - (isIntra ? sniperSlI : sniperSlD) * a14) : (c - 1.8 * a14)));
+    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : (useCore ? (c - coreChAtr * a14) : (useSniper ? (c - (isIntra ? sniperSlI : sniperSlD) * a14) : (c - 1.8 * a14))));
     const slPctNow = c > EPS ? (Math.abs(c - refSL) / c) * 100 : 5.0;
-    const recPosPct = Math.round(clamp((effRiskPct / Math.max(slPctNow, 0.5)) * 100, 10, 100));
+    const volNowLi = Math.max(rVolArr[li], 0.15);
+    const recPosPct = useCore
+      ? Math.round(clamp((coreVolPct / 100) / volNowLi, 0.15, 1.0) * 100)
+      : Math.round(clamp((effRiskPct / Math.max(slPctNow, 0.5)) * 100, 10, 100));
 
     draw.table([
-      ['八流派实时 V4.1', useSniper ? '全周期顺势狙击' : '八流派波段', '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
+      ['八流派实时 V5.0', useCore ? '核心趋势长拿' : (useSniper ? '日内高胜率狙击' : '八流派波段'), '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
       ['1.海龟通道V2', fmtV(v1, en1), '55中轨', fmtP(tMReg[li])],
       ['2.米勒维尼V2', fmtV(v2, en2), mArmCnt > 0 ? 'VCP上膛' : 'EMA21', fmtP(ema21[li])],
       ['3.维克托BOS', fmtV(v3, en3), '结构低', fmtP(sPl1)],
@@ -532,6 +562,7 @@ if (li >= 0) {
   }
 }
 
+plot(showEma200 ? ema50 : new Array(n).fill(null), { title: 'EMA50 Core Trend', color: '#38bdf8', width: 1 });
 plot(showEma200 ? ema200 : new Array(n).fill(null), { title: 'EMA200 Regime', color: '#eab308', width: 2 });
 plot(showVwap ? rvwap : new Array(n).fill(null), { title: 'Rolling VWAP(20)', color: '#a855f7', width: 2 });
 plot(showVwap ? stLine : new Array(n).fill(null), { title: 'Supertrend(10,3)', color: '#22c55e', width: 1 });

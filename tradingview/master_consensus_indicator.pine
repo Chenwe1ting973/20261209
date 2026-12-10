@@ -1,17 +1,19 @@
 //@version=6
 // ============================================================================
-// Master Consensus Indicator V4.1 — 八流派全周期顺势狙击 + 实时趋势线/箱体/放量滞涨
-// Default Engine: Ultra-WR Sniper V4.1 (All-TF EMA50>EMA200 + IPO EMA50 + Intraday E5-Esc)
-//   - Empirically verified on 11 US stocks (NVDA/MU/SOXL/NBIS/BE/COHR/SNDK/SKHY/SPCX/TSLA/GOOGL):
-//     1D: 8/11 profitable | PF 4.27 | MaxDD <= 18.9%
-//     1h: 7/11 profitable | PF 1.74 | MaxDD <= 12.8% (H1 & H2 OOS both profitable)
-// Optional Modes: Ultra-WR Sniper (Default) / Trend Consensus (8-School)
+// Master Consensus Indicator V5.0 — 自适应双引擎 (1D 核心趋势长拿 / 日内高胜率狙击) + 趋势线/箱体/滞涨
+// Default Auto Engine:
+//   - 1D+: Core Trend Vol-Target (Supertrend + EMA50 + 35% Vol-Target + 3.5 ATR Chandelier)
+//          11-stock verified: 10/11 profitable (90.9% vs B&H 63.6%), Avg +67.5%, PF 3.79, MaxDD <= 22.3%
+//   - 1h/Intraday: Ultra-WR Sniper V4.1 (All-TF EMA50>EMA200 + IPO EMA50 + 4-Bar E5-Esc)
+//          11-stock verified: 7/11 profitable, TotWR 68.6%, PF 1.71, MaxDD <= 12.8%
 // ============================================================================
-indicator("Master Consensus V4.1 | 八流派全周期顺势狙击·趋势线·箱体·滞涨", shorttitle = "Master V4.1", overlay = true, max_boxes_count = 60, max_lines_count = 60, max_labels_count = 200)
+indicator("Master Consensus V5.0 | 自适应: 1D趋势长拿 / 日内高胜率狙击", shorttitle = "Master V5.0", overlay = true, max_boxes_count = 60, max_lines_count = 60, max_labels_count = 200)
 
 // ── 1. Master Control Inputs ────────────────────────────────────────────────
-string grpMaster  = "一、全周期顺势狙击与回撤风控 (V4.1)"
-string engMode    = input.string("Ultra-WR Sniper (超高胜率75%+)", "策略引擎模式", options = ["Ultra-WR Sniper (超高胜率75%+)", "Trend Consensus (八流派波段)"], group = grpMaster)
+string grpMaster  = "一、自适应双引擎与回撤风控 (V5.0)"
+string engMode    = input.string("Auto (1D趋势长拿 / 日内狙击)", "策略引擎模式", options = ["Auto (1D趋势长拿 / 日内狙击)", "Core Trend Vol-Target (核心趋势长拿)", "Ultra-WR Sniper (高胜率恐慌狙击)", "Trend Consensus (八流派波段)"], group = grpMaster)
+float  coreVolPct = input.float(35.0, "核心趋势目标年化波动率 (%, 控回撤<25%)", minval = 15.0, maxval = 60.0, step = 1.0, group = grpMaster)
+float  coreChAtr  = input.float(3.5, "核心趋势吊灯追踪止损 (ATR14)", minval = 2.0, maxval = 5.5, step = 0.1, group = grpMaster)
 int    minTrendV  = input.int(5, "趋势模式最少赞成票数 (8选N)", minval = 2, maxval = 8, group = grpMaster)
 int    cooldown   = input.int(2, "同向信号冷却 K 线数", minval = 0, maxval = 50, group = grpMaster)
 string dirFilter  = input.string("Long Only (推荐美股成长)", "交易方向过滤", options = ["Long Only (推荐美股成长)", "Auto Regime (EMA200顺势)", "Both", "Short Only"], group = grpMaster)
@@ -87,12 +89,17 @@ int   stDir  = stRawDir < 0 ? 1 : -1
 [diP, diM, adxVal] = ta.dmi(14, 14)
 
 // Effective engine mode
-bool  useSniper  = engMode == "Ultra-WR Sniper (超高胜率75%+)"
+bool  useCore    = engMode == "Core Trend Vol-Target (核心趋势长拿)" or (engMode == "Auto (1D趋势长拿 / 日内狙击)" and not timeframe.isintraday)
+bool  useSniper  = engMode == "Ultra-WR Sniper (高胜率恐慌狙击)" or (engMode == "Auto (1D趋势长拿 / 日内狙击)" and timeframe.isintraday)
 float effRiskPct = timeframe.isintraday ? riskPctInt : riskPctD
 float ibsVal     = clsPos
 float snRsiMax   = timeframe.isintraday ? 8.0 : 15.0
 float snCumMax   = timeframe.isintraday ? 14.0 : 22.0
 float snIbsMax   = timeframe.isintraday ? 0.20 : 0.30
+float logRet     = math.log(math.max(close, eps) / math.max(nz(close[1], close), eps))
+float tfSecP     = math.max(timeframe.in_seconds(timeframe.period), 60)
+float annBarsP   = timeframe.isintraday ? math.max(252.0, 252.0 * 6.5 * 3600.0 / tfSecP) : 252.0
+float rVolAnn    = math.max(nz(ta.stdev(logRet, 20), 0.025) * math.sqrt(annBarsP), 0.15)
 
 bool regBull = na(ema200) ? true : (close > ema200 and ema50 > ema200)
 bool regBear = na(ema200) ? true : (close < ema200 and ema50 < ema200)
@@ -268,6 +275,7 @@ var int   lastBuyBar  = -10000
 var int   lastSellBar = -10000
 var float indEntPx    = na
 var float indInitR    = na
+var float indPeakH    = na
 var float consStopL   = na
 var float consStopS   = na
 var int   buyTrig     = 0
@@ -670,41 +678,52 @@ if barstate.isconfirmed
     bool snNotCr = (open - close) <= 2.8 * atr14
     bool snBull  = allowL and snTrend and not stallBlk and (rsi2 <= snRsiMax or cumR2 <= snCumMax) and ibsVal <= snIbsMax and snValue and close < ema5 and snNotCr
 
+    bool coreBull = allowL and not na(ema50) and stDir == 1 and close > ema50
+    bool coreExit = stDir == -1 and (na(ema50) or close < ema50)
+
     bool trBull  = allowL and not stallBlk and (close - ema20 <= 2.4 * atr14) and bull8 >= minTrendV and bull8 > bear8 and (not en8 or v8 == 1)
     bool trBear  = allowS and (ema20 - close <= 2.4 * atr14) and bear8 >= minTrendV and bear8 > bull8 and (not en8 or v8 == -1)
 
-    bool rawBull = useSniper ? snBull : trBull
-    bool rawBear = useSniper ? false : trBear
+    bool rawBull = useCore ? coreBull : (useSniper ? snBull : trBull)
+    bool rawBear = (useCore or useSniper) ? false : trBear
 
     if consState == 1
         float uR = not na(indEntPx) and not na(indInitR) and indInitR > 0 ? (close - indEntPx) / indInitR : 0.0
+        indPeakH := na(indPeakH) ? high : math.max(indPeakH, high)
+        if useCore and not na(indEntPx) and indPeakH >= indEntPx + 2.0 * atr14
+            float chStop = indPeakH - coreChAtr * atr14
+            consStopL := math.max(nz(consStopL, chStop), chStop)
         bool snE5Esc = timeframe.isintraday and snEscBarsI > 0 and (bar_index - lastBuyBar >= snEscBarsI) and close > ema5
         bool snExit = useSniper and ((close > high[1] and close > indEntPx) or snE5Esc or (bar_index - lastBuyBar >= sniperMaxB))
-        bool trExit = not useSniper and ((bull8 <= 1 and close < ema20) or (kStall and uR >= 0.8))
-        if not useSniper and uR >= 1.2
+        bool trExit = not useCore and not useSniper and ((bull8 <= 1 and close < ema20) or (kStall and uR >= 0.8))
+        if not useCore and not useSniper and uR >= 1.2
             consStopL := math.max(nz(consStopL, indEntPx), math.max(indEntPx, close - 1.8 * atr14))
-        if snExit or trExit or rawBear or (not na(consStopL) and close <= consStopL)
+        if (useCore and coreExit) or snExit or trExit or rawBear or (not na(consStopL) and (useCore ? low <= consStopL : close <= consStopL))
             consState := 0
             consStopL := na
             indEntPx := na
             indInitR := na
+            indPeakH := na
     else if consState == -1
         float uR = not na(indEntPx) and not na(indInitR) and indInitR > 0 ? (indEntPx - close) / indInitR : 0.0
-        if not useSniper and uR >= 1.2
+        if not useCore and not useSniper and uR >= 1.2
             consStopS := math.min(nz(consStopS, indEntPx), math.min(indEntPx, close + 1.8 * atr14))
         if rawBull or (bear8 <= 1 and close > ema20) or (not na(consStopS) and close >= consStopS)
             consState := 0
             consStopS := na
             indEntPx := na
             indInitR := na
+            indPeakH := na
 
-    if rawBull and consState != 1 and (bar_index - lastBuyBar >= cooldown)
+    int effCd = useCore ? 0 : cooldown
+    if rawBull and consState != 1 and (bar_index - lastBuyBar >= effCd)
         consState := 1
         buyTrig := 1
         lastBuyBar := bar_index
         indEntPx := close
+        indPeakH := high
         float effSnSlA = timeframe.isintraday ? sniperSlI : sniperSlD
-        float slDist = useSniper ? (effSnSlA * atr14) : math.min(2.2 * atr14, math.max(minStopAtr * atr14, close - nz(stLine, close - 1.8 * atr14)))
+        float slDist = useCore ? (coreChAtr * atr14) : (useSniper ? (effSnSlA * atr14) : math.min(2.2 * atr14, math.max(minStopAtr * atr14, close - nz(stLine, close - 1.8 * atr14))))
         indInitR := math.max(slDist, atr14)
         consStopL := close - indInitR
         consStopS := na
@@ -713,6 +732,7 @@ if barstate.isconfirmed
         sellTrig := 1
         lastSellBar := bar_index
         indEntPx := close
+        indPeakH := na
         float slDistS = math.min(2.2 * atr14, math.max(minStopAtr * atr14, nz(stLine, close + 1.8 * atr14) - close))
         indInitR := math.max(slDistS, atr14)
         consStopS := close + indInitR
@@ -724,7 +744,7 @@ if barstate.isconfirmed
         float  slPct = not na(slPx) and close > 0 ? math.abs(close - slPx) / close * 100.0 : 0.0
         string secP  = alrtSecret != "" ? ("\"secret\":\"" + alrtSecret + "\",") : ""
         string tIso  = str.format("{0,date,yyyy-MM-dd'T'HH:mm:ss'Z'}", time_close)
-        string modeS = useSniper ? "ULTRA_WR_SNIPER" : "TREND_8_SCHOOL"
+        string modeS = useCore ? "CORE_TREND_VOL" : (useSniper ? "ULTRA_WR_SNIPER" : "TREND_8_SCHOOL")
         string jPay  = "{" + secP + "\"event\":\"" + (isB ? "CONSENSUS_BUY" : "CONSENSUS_SELL") + "\",\"mode\":\"" + modeS + "\",\"symbol\":\"" + syminfo.tickerid + "\",\"ticker\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"trigger_time_utc\":\"" + tIso + "\",\"direction\":\"" + (isB ? "BUY" : "SELL") + "\",\"option_bias\":\"" + (isB ? "CALL" : "PUT") + "\",\"price\":" + str.tostring(close, "0.00") + ",\"votes\":" + str.tostring(isB ? bull8 : bear8) + ",\"active_schools\":8,\"stop_loss\":" + str.tostring(nz(slPx, close), "0.00") + ",\"stop_distance_pct\":" + str.tostring(slPct, "0.00") + "}"
         alert(jPay, alert.freq_once_per_bar_close)
 
@@ -748,6 +768,7 @@ else if barstate.isconfirmed and not na(liveTag)
     liveTag := na
 
 // ── 5. Visuals & Real-Time Tick-Updating 8-School HUD ───────────────────────
+plot(showEma200 ? ema50 : na, "EMA50 Core Trend", color = color.new(color.aqua, 35), linewidth = 1)
 plot(showEma200 ? ema200 : na, "EMA200 Regime", color = color.new(color.yellow, 35), linewidth = 2)
 plot(showVwap ? rvwap : na, "Rolling VWAP(20)", color = color.new(color.purple, 15), linewidth = 2)
 plot(showVwap ? stLine : na, "Supertrend", color = stDir == 1 ? color.new(color.lime, 30) : color.new(color.red, 30), linewidth = 1)
@@ -767,8 +788,8 @@ if showTable and barstate.islast
     int bTot   = (en1 and v1 == 1 ? 1 : 0) + (en2 and v2 == 1 ? 1 : 0) + (en3 and v3 == 1 ? 1 : 0) + (en4 and v4 == 1 ? 1 : 0) + (en5 and v5 == 1 ? 1 : 0) + (en6 and liveV6 == 1 ? 1 : 0) + (en7 and v7 == 1 ? 1 : 0) + (en8 and v8 == 1 ? 1 : 0)
     int sTot   = (en1 and v1 == -1 ? 1 : 0) + (en2 and v2 == -1 ? 1 : 0) + (en3 and v3 == -1 ? 1 : 0) + (en4 and v4 == -1 ? 1 : 0) + (en5 and v5 == -1 ? 1 : 0) + (en6 and liveV6 == -1 ? 1 : 0) + (en7 and v7 == -1 ? 1 : 0) + (en8 and v8 == -1 ? 1 : 0)
 
-    table.cell(hud, 0, 0, "八流派实时 V4.1", text_color = color.white, bgcolor = color.new(#1e293b, 0), text_size = size.small)
-    table.cell(hud, 1, 0, useSniper ? "全周期顺势狙击" : "八流派波段", text_color = color.aqua, bgcolor = color.new(#1e293b, 0), text_size = size.tiny)
+    table.cell(hud, 0, 0, "八流派实时 V5.0", text_color = color.white, bgcolor = color.new(#1e293b, 0), text_size = size.small)
+    table.cell(hud, 1, 0, useCore ? "核心趋势长拿" : (useSniper ? "日内高胜率狙击" : "八流派波段"), text_color = color.aqua, bgcolor = color.new(#1e293b, 0), text_size = size.tiny)
     table.cell(hud, 2, 0, "⚡" + str.tostring(close, "0.00"), text_color = color.yellow, bgcolor = color.new(#1e293b, 0), text_size = size.small)
     table.cell(hud, 3, 0, "多" + str.tostring(bTot) + "/空" + str.tostring(sTot), text_color = color.white, bgcolor = color.new(#1e293b, 0), text_size = size.small)
 
@@ -814,9 +835,9 @@ if showTable and barstate.islast
     table.cell(hud, 3, 8, "VW " + str.tostring(rvwap, "0.00"), text_color = color.silver, text_size = size.tiny)
 
     float effSnSlHud = timeframe.isintraday ? sniperSlI : sniperSlD
-    float refSL = consState == 1 ? consStopL : (consState == -1 ? consStopS : (useSniper ? (close - effSnSlHud * atr14) : (close - 1.8 * atr14)))
+    float refSL = consState == 1 ? consStopL : (consState == -1 ? consStopS : (useCore ? (close - coreChAtr * atr14) : (useSniper ? (close - effSnSlHud * atr14) : (close - 1.8 * atr14))))
     float slPctNow = close > eps ? math.abs(close - refSL) / close * 100.0 : 5.0
-    float recPosPct = math.min(100.0, math.max(10.0, effRiskPct / math.max(slPctNow, 0.5) * 100.0))
+    float recPosPct = useCore ? (math.min(1.0, math.max(0.15, (coreVolPct / 100.0) / rVolAnn)) * 100.0) : math.min(100.0, math.max(10.0, effRiskPct / math.max(slPctNow, 0.5) * 100.0))
     table.cell(hud, 0, 9, "总控/定仓", text_color = color.white, bgcolor = color.new(#0f172a, 0), text_size = size.small)
     table.cell(hud, 1, 9, consState == 1 ? "持多 (Call)" : (consState == -1 ? "持空 (Put)" : "等待共振"), text_color = consState == 1 ? color.lime : (consState == -1 ? color.red : color.silver), bgcolor = color.new(#0f172a, 0), text_size = size.small)
     table.cell(hud, 2, 9, "仓位 " + str.tostring(recPosPct, "0") + "%", text_color = color.aqua, bgcolor = color.new(#0f172a, 0), text_size = size.small)

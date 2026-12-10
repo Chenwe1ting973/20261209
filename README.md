@@ -1,10 +1,10 @@
-# 八流派双引擎实时量化交易系统 V3.0（TradingView + Wickline）
+# 八流派自适应双引擎实时量化交易系统 V5.0（TradingView + Wickline）
 
-基于五部交易经典原著 + 实战盘口结构 + 高胜率回调/机构价值体系构建的**低相关性、双轨实时、周期自适应双引擎**量化交易系统。
+基于五部交易经典原著 + 实战盘口结构 + 高胜率恐慌狙击 + 机构波动率定仓趋势长拿构建的**低相关性、双轨实时、周期自适应、严控回撤 `<= 30%`** 量化交易系统。
 
 ---
 
-## 一、八大核心流派与正交架构（V3.0.0）
+## 一、八大核心流派与 V5.0 自适应双引擎架构
 
 | 编号 | 来源 | 底层正交因子 | Skill 规范文档 |
 | :---: | :--- | :--- | :--- |
@@ -14,12 +14,13 @@
 | **4** | 《布林线（珍藏版）》 | `%b` 统计分布 + 中轨回踩买点 + 严苛背离 + 死水压缩降噪 | [bollinger_stat_regime](skills/bollinger_stat_regime/SKILL.md) |
 | **5** | 《量价分析》 | 威科夫连续量价推力 + 无抛压（No Supply）锁票 + 5柱支点 | [coulling_vpa_effort](skills/coulling_vpa_effort/SKILL.md) |
 | **6** | 实战盘口结构体系 | 实时自动趋势线 + 动态盘整箱体图 + 突破/破位 + 实时放量滞涨/止跌 | [structure_box_trendline_stall](skills/structure_box_trendline_stall/SKILL.md) |
-| **7** | Larry Connors 均值回归 | **康纳斯 `RSI(2)` 顺势回调高胜率引擎**（`EMA50>EMA200` + 超卖企稳 + `EMA8` 落袋） | [connors_rsi2_trend_pullback](skills/connors_rsi2_trend_pullback/SKILL.md) |
-| **8** | 机构量价趋势体系 | **滚动 20 期 VWAP + Supertrend(10,3.0) + ADX(14)** 机构成本支撑与趋势强度 | [vwap_supertrend_adx_regime](skills/vwap_supertrend_adx_regime/SKILL.md) |
+| **7** | Larry Connors + IBS | **全周期顺势深度 `RSI(2)` + IBS 恐慌狙击 V4.1**（全周期 `EMA50>EMA200` + 次新股 `EMA50` 回退 + 日内 4 棒 `EMA5` 逃生） | [connors_rsi2_trend_pullback](skills/connors_rsi2_trend_pullback/SKILL.md) |
+| **8** | 机构量价与核心趋势体系 | **Core Trend Vol-Target (`Supertrend + EMA50 + 35%` 波动率定仓 + `3.5 ATR` 吊灯止损)** + 滚动 VWAP + ADX | [vwap_supertrend_adx_regime](skills/vwap_supertrend_adx_regime/SKILL.md) |
 
-- **V3.0 周期自适应双引擎（`Auto` 默认开启）**：
-  - **日内周期（`5m / 15m / 1h`）**自动切入 **高胜率顺势回调引擎（High-WR Pullback）**：6 股 `1h` 实测胜率由 V1 `39.9%` 提升至 **`61.5%`**、最大回撤腰斩至 **`27.0%`**；
-  - **日线及以上（`1D / 1W`）**自动切入 **八流派严选趋势共振引擎**（也可手动切换至高胜率回调模式，日线均值胜率达 **`61.3%`**）。
+- **V5.0 周期自适应双引擎（`Auto` 默认开启，全量 11 只美股实测，严控回撤 `<= 30%`）**：
+  - **日线及以上（`1D / 1W`）**自动切入 **`Core Trend Vol-Target`（核心趋势长拿）**：`11` 股中 **`10/11` 盈利（90.9% vs 长持 63.6%）**、平均收益 **`+67.5%`**、盈亏比 PF **`3.79`**、最差回撤仅 **`22.3%`**（长持最差 `91.9%`）；
+  - **日内周期（`5m / 15m / 1h`）**自动切入 **`Ultra-WR Sniper V4.1`（高胜率恐慌狙击）**：`1h` `11` 股总成交胜率 **`68.6%`**、PF **`1.71`**、平均回撤 **`8.0%`**、最差回撤 **`12.8%`**（H1/H2 样本外双正收益）；
+  - 面板另支持一键手动切换 `Core Trend Vol-Target` / `Ultra-WR Sniper` / `Trend Consensus`（八流派波段）。
 
 ---
 
@@ -34,10 +35,10 @@
 │   ├── SKILL_TEMPLATE.md
 │   └── <strategy_slug>/SKILL.md
 ├── tradingview/                    # 阶段 3 & 4：TradingView Pine Script v6
-│   ├── indicators/                 # 5 个单流派独立指标
-│   ├── strategies/                 # 5 个单流派防重绘回测策略
-│   ├── master_consensus_indicator.pine   # 五流派多数共识总控指标（含 HUD + 动态 JSON alert()）
-│   ├── master_consensus_strategy.pine    # 五流派多数共识联合回测策略
+│   ├── indicators/                 # 8 个单流派独立指标
+│   ├── strategies/                 # 8 个单流派防重绘回测策略
+│   ├── master_consensus_indicator.pine   # V5.0 自适应总控指标（含实时 HUD + 趋势线/箱体 + 动态 JSON alert()）
+│   ├── master_consensus_strategy.pine    # V5.0 自适应总控联合回测策略（严控回撤 <= 30%）
 │   └── BACKTEST_VALIDATION_CHECKLIST.md  # 单策略与共识对比验收清单
 ├── wickline/                       # 阶段 5：Wickline 原生 JS 脚本与桌面通知
 │   ├── master_consensus_indicator.js

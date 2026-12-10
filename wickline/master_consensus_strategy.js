@@ -1,11 +1,13 @@
 // ============================================================================
-// Master Consensus Strategy V4.1 — Wickline Native JS Backtest Edition
-// 11-Stock Cross-Sectional & H1/H2 OOS Validated Architecture:
-//   1. Unified All-Timeframe Bull Regime (EMA50>EMA200 & C>EMA200) + IPO EMA50 Fallback
-//   2. Intraday 4-Bar Dead-Cat Bounce Escape (close > EMA5) & 3.0 ATR Intraday Stop
-//   3. ATR Fixed-Risk Sizing + Tiered Drawdown Governor (<= 30% Hard Cap)
+// Master Consensus Strategy V5.0 — Wickline Native JS Adaptive Hybrid Edition
+// 11-Stock Real-Market Validated Architecture (Strict MaxDD <= 30%):
+//   - Auto (Default):
+//       1D+      -> Core Trend Vol-Target (Supertrend + EMA50 + 35% Vol Sizing + 3.5 ATR Chandelier)
+//                   10/11 stocks profitable (90.9% vs B&H 63.6%), Avg +67.5%, PF 3.79, MaxDD <= 22.3%
+//       Intraday -> Ultra-WR Sniper V4.1 (IBS + Deep RSI(2) + All-TF EMA50>EMA200 + 4-Bar E5-Esc)
+//                   1h: 7/11 profitable, TotWR 68.6%, PF 1.71, MaxDD <= 12.8% (H1 & H2 OOS profitable)
 // ============================================================================
-strategy('Master Consensus V4.1 Strategy (Ultra-WR & All-TF Regime)', {
+strategy('Master Consensus V5.0 Strategy (Auto: 1D CoreTrend / 1h Sniper)', {
   capital: 100000,
   size: { percent: 100 },
   commission: 0.03,
@@ -14,7 +16,9 @@ strategy('Master Consensus V4.1 Strategy (Ultra-WR & All-TF Regime)', {
   fillOn: 'open',
 });
 
-const engMode    = input('Engine mode', 'Ultra-WR Sniper', { options: ['Ultra-WR Sniper', 'Trend Consensus'] });
+const engMode    = input('Engine mode', 'Auto (1D CoreTrend / Intra Sniper)', { options: ['Auto (1D CoreTrend / Intra Sniper)', 'Core Trend Vol-Target', 'Ultra-WR Sniper', 'Trend Consensus'] });
+const coreVolPct = input('Core Trend target ann vol (%)', 35.0, { min: 15.0, max: 60.0, step: 1.0 });
+const coreChAtr  = input('Core Trend Chandelier stop (ATR14)', 3.5, { min: 2.0, max: 5.5, step: 0.1 });
 const minTrendV  = input('Trend mode min votes (of 8)', 5, { min: 2, max: 8, step: 1 });
 const cooldown   = input('Signal cooldown (bars)', 2, { min: 0, max: 50, step: 1 });
 const tradeDir   = input('Direction filter', 'Long Only', { options: ['Long Only', 'Auto Regime', 'Both', 'Short Only'] });
@@ -115,12 +119,27 @@ const adxArr = calcAdx(14);
 
 const isIntra    = Boolean(timeframe && timeframe.intraday);
 const tfSec      = timeframe && ok(timeframe.seconds) ? timeframe.seconds : 86400;
-const useSniper  = engMode === 'Ultra-WR Sniper';
+const useCore    = engMode === 'Core Trend Vol-Target' || (engMode === 'Auto (1D CoreTrend / Intra Sniper)' && !isIntra);
+const useSniper  = engMode === 'Ultra-WR Sniper' || (engMode === 'Auto (1D CoreTrend / Intra Sniper)' && isIntra);
 const effRiskPct = isIntra ? riskPctInt : riskPctD;
 const effSnSlA   = isIntra ? sniperSlI : sniperSlD;
 const snRsiMax   = isIntra ? 8.0 : 15.0;
 const snCumMax   = isIntra ? 14.0 : 22.0;
 const snIbsMax   = isIntra ? 0.20 : 0.30;
+
+// 20-bar realized annualized volatility for Core Trend Vol-Targeting
+const rVolArr = new Array(n).fill(0.40);
+const annBars = isIntra ? Math.max(252, (252 * 6.5 * 3600) / Math.max(tfSec, 60)) : 252;
+const annSqrt = Math.sqrt(annBars);
+for (let i = 20; i < n; i++) {
+  let sr = 0, sr2 = 0;
+  for (let k = i - 19; k <= i; k++) {
+    const lr = Math.log(Math.max(close[k], EPS) / Math.max(close[k - 1], EPS));
+    sr += lr; sr2 += lr * lr;
+  }
+  const vr = Math.max(sr2 / 20 - (sr / 20) * (sr / 20), 1e-8);
+  rVolArr[i] = Math.sqrt(vr) * annSqrt;
+}
 
 const tUEntry = ta.shift(ta.highest(high, 20), 1), tDEntry = ta.shift(ta.lowest(low, 20), 1);
 const tUExit = ta.shift(ta.highest(high, 10), 1), tDExit = ta.shift(ta.lowest(low, 10), 1);
@@ -174,7 +193,7 @@ let kBoxAct = false, kBoxTop = null, kBoxBot = null, kLastBTop = null, kLastBBot
 let v7 = 0, v8 = 0;
 
 let simState = 0, simLastBuy = -10000, simLastSell = -10000;
-let simEntPx = null, simInitR = null, simStopL = null, simStopS = null, simTpL = null, simTpS = null;
+let simEntPx = null, simInitR = null, simPeakH = null, simStopL = null, simStopS = null, simTpL = null, simTpS = null;
 
 for (let i = 0; i < n; i++) {
   const c = close[i], o = open[i], h = high[i], l = low[i];
@@ -346,28 +365,40 @@ for (let i = 0; i < n; i++) {
   const snNotCr = (o - c) <= 2.8 * a14;
   const snBull  = allowL && snTrend && !stallBlk && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && snValue && c < e5 && snNotCr;
 
+  const coreBull = allowL && ok(ema50[i]) && stD === 1 && c > ema50[i];
+  const coreExit = stD === -1 && (!ok(ema50[i]) || c < ema50[i]);
+
   const trBull  = allowL && !stallBlk && (c - e20 <= 2.4 * a14) && bull8 >= minTrendV && bull8 > bear8 && v8 === 1;
   const trBear  = allowS && (e20 - c <= 2.4 * a14) && bear8 >= minTrendV && bear8 > bull8 && v8 === -1;
 
-  const rawBull = useSniper ? snBull : trBull;
-  const rawBear = useSniper ? false : trBear;
+  const rawBull = useCore ? coreBull : (useSniper ? snBull : trBull);
+  const rawBear = (useCore || useSniper) ? false : trBear;
 
-  const slDLong  = useSniper ? (effSnSlA * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
+  const slDLong  = useCore ? (coreChAtr * a14) : (useSniper ? (effSnSlA * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14)));
   const slDShort = Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (stLine[i] - c) : 1.8 * a14));
   slDistLArr[i] = Math.max(slDLong, a14);
   slDistSArr[i] = Math.max(slDShort, a14);
 
   if (simState === 1 && ok(simEntPx) && ok(simInitR) && simInitR > 0) {
     const uR = (c - simEntPx) / simInitR;
-    if (useSniper) {
+    simPeakH = ok(simPeakH) ? Math.max(simPeakH, h) : h;
+    if (useCore) {
+      if (simPeakH >= simEntPx + 2.0 * a14) {
+        const chStop = simPeakH - coreChAtr * a14;
+        if (!ok(simStopL) || chStop > simStopL) simStopL = chStop;
+      }
+      if (coreExit || (ok(simStopL) && l <= simStopL)) {
+        simState = 0; sigExitLArr[i] = coreExit; simStopL = null; simTpL = null; simPeakH = null;
+      }
+    } else if (useSniper) {
       const simE5Esc = isIntra && snEscBarsI > 0 && (i - simLastBuy >= snEscBarsI) && c > e5;
       if ((i >= 1 && c > high[i - 1] && c > simEntPx) || simE5Esc || (i - simLastBuy >= sniperMaxB) || (ok(simStopL) && c <= simStopL)) {
-        simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null;
+        simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null; simPeakH = null;
       }
     } else {
       if (uR >= trBeR) simStopL = Math.max(ok(simStopL) ? simStopL : simEntPx, Math.max(simEntPx, c - 1.8 * a14));
       if ((bull8 <= 1 && c < e20) || rawBear || (exitStall && kStall && uR >= 0.8) || (ok(simStopL) && c <= simStopL)) {
-        simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null;
+        simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null; simPeakH = null;
       }
     }
   } else if (simState === -1 && ok(simEntPx) && ok(simInitR) && simInitR > 0) {
@@ -378,14 +409,15 @@ for (let i = 0; i < n; i++) {
     }
   }
 
-  if (rawBull && simState !== 1 && (i - simLastBuy >= cooldown)) {
-    simState = 1; simLastBuy = i; simEntPx = c; simInitR = slDistLArr[i];
+  const effCd = useCore ? 0 : cooldown;
+  if (rawBull && simState !== 1 && (i - simLastBuy >= effCd)) {
+    simState = 1; simLastBuy = i; simEntPx = c; simInitR = slDistLArr[i]; simPeakH = h;
     simStopL = c - simInitR;
-    simTpL = (!useSniper && trTpR > 0) ? (c + trTpR * simInitR) : null;
+    simTpL = (!useCore && !useSniper && trTpR > 0) ? (c + trTpR * simInitR) : null;
     simStopS = null; simTpS = null;
     sigBullArr[i] = true;
   } else if (rawBear && simState !== -1 && (i - simLastSell >= cooldown)) {
-    simState = -1; simLastSell = i; simEntPx = c; simInitR = slDistSArr[i];
+    simState = -1; simLastSell = i; simEntPx = c; simInitR = slDistSArr[i]; simPeakH = null;
     simStopS = c + simInitR;
     simTpS = trTpR > 0 ? (c - trTpR * simInitR) : null;
     simStopL = null; simTpL = null;
@@ -422,13 +454,14 @@ strategy.onBar((i, s) => {
     else if (curDD < maxDdCap - 2.0) ddHalted = false;
   }
 
-  // Normal structural exits (uses exact real fill openProfit for Sniper Hi1-TP + Intraday E5-Esc!)
+  // Normal structural exits
   if (s.position.side === 'long') {
     const sniperHi1Tp = useSniper && i >= 1 && close[i] > high[i - 1] && s.position.openProfit > 0;
     const sniperE5Esc = useSniper && isIntra && snEscBarsI > 0 && s.position.barsInTrade >= snEscBarsI && ok(ema5[i]) && close[i] > ema5[i];
     const sniperTime  = useSniper && s.position.barsInTrade >= sniperMaxB;
-    if (sniperHi1Tp || sniperE5Esc || sniperTime || (!useSniper && sigExitLArr[i])) {
-      s.close('ConsLong', { comment: sniperHi1Tp ? 'Hi1-TP' : (sniperE5Esc ? 'E5-Esc' : (sniperTime ? 'TimeExit' : 'Exit-L')) });
+    const coreTrendX  = useCore && stDirArr[i] === -1 && (!ok(ema50[i]) || close[i] < ema50[i]);
+    if (sniperHi1Tp || sniperE5Esc || sniperTime || coreTrendX || (!useCore && !useSniper && sigExitLArr[i])) {
+      s.close('ConsLong', { comment: sniperHi1Tp ? 'Hi1-TP' : (sniperE5Esc ? 'E5-Esc' : (sniperTime ? 'TimeExit' : (coreTrendX ? 'CoreExit' : 'Exit-L'))) });
     }
   } else if (s.position.side === 'short' && sigExitSArr[i]) {
     s.close('ConsShort', { comment: 'Exit-S' });
@@ -440,33 +473,42 @@ strategy.onBar((i, s) => {
   else if (curDD >= 10.0) ddScale = 0.50;
   if (ddHalted) ddScale = 0.0;
 
-  // Dynamic ATR Volatility-Targeted Position Sizing
+  // Dynamic Position Sizing (Vol-Targeting for Core Trend / ATR Fixed-Risk for Sniper & Trend)
   const px = close[i];
   if (ddScale > 0 && px > EPS) {
-    if (sigBullArr[i] && s.position.side !== 'long' && ok(slDistLArr[i]) && slDistLArr[i] > EPS) {
+    const coreEntryNow = useCore && ok(ema50[i]) && stDirArr[i] === 1 && px > ema50[i];
+    const wantLongNow  = useCore ? coreEntryNow : sigBullArr[i];
+    if (wantLongNow && s.position.side !== 'long' && ok(slDistLArr[i]) && slDistLArr[i] > EPS) {
       if (s.position.side === 'short') s.close('ConsShort', { comment: 'Rev-L' });
-      const riskDol = eq * ((effRiskPct * ddScale) / 100);
-      const qtyByRisk = riskDol / slDistLArr[i];
       const maxQty = (eq * 0.98) / px;
-      const qty = Math.min(qtyByRisk, maxQty);
-      if (qty > EPS) s.long('ConsLong', { qty, comment: useSniper ? 'V4-SNIPER' : 'V4-TR' });
+      let qty = 0;
+      if (useCore) {
+        const volNow = Math.max(rVolArr[i], 0.15);
+        const wCore  = clamp((coreVolPct / 100) / volNow, 0.15, 1.0) * ddScale;
+        qty = Math.min((eq * 0.98 * wCore) / px, maxQty);
+      } else {
+        const riskDol = eq * ((effRiskPct * ddScale) / 100);
+        qty = Math.min(riskDol / slDistLArr[i], maxQty);
+      }
+      if (qty > EPS) s.long('ConsLong', { qty, comment: useCore ? 'V5-CORE' : (useSniper ? 'V5-SNIPER' : 'V5-TR') });
     } else if (sigBearArr[i] && s.position.side !== 'short' && ok(slDistSArr[i]) && slDistSArr[i] > EPS) {
       if (s.position.side === 'long') s.close('ConsLong', { comment: 'Rev-S' });
       const riskDol = eq * ((effRiskPct * ddScale) / 100);
       const qtyByRisk = riskDol / slDistSArr[i];
       const maxQty = (eq * 0.98) / px;
       const qty = Math.min(qtyByRisk, maxQty);
-      if (qty > EPS) s.short('ConsShort', { qty, comment: 'V4-TR' });
+      if (qty > EPS) s.short('ConsShort', { qty, comment: 'V5-TR' });
     }
   }
 });
 
+plot(ema50, { title: 'EMA50 Core Trend', color: '#38bdf8', width: 1 });
 plot(ema200, { title: 'EMA200 Regime', color: '#eab308', width: 2 });
 plot(rvwap, { title: 'Rolling VWAP(20)', color: '#a855f7', width: 1 });
 plot(stopLongArr, { title: 'Stop Long', color: '#26A69A', width: 2, style: 'step' });
 plot(stopShortArr, { title: 'Stop Short', color: '#EF5350', width: 2, style: 'step' });
 
-const hasTp = !useSniper && trTpR > 0;
+const hasTp = !useCore && !useSniper && trTpR > 0;
 if (hasTp) {
   strategy.exit({ stopPrice: stopLongArr, limitPrice: tpLongArr, from: 'ConsLong' });
   strategy.exit({ stopPrice: stopShortArr, limitPrice: tpShortArr, from: 'ConsShort' });

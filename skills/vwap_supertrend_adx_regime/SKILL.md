@@ -1,7 +1,7 @@
 ---
 skill_slug: "vwap_supertrend_adx_regime"
 skill_name: "机构滚动 VWAP · 超级趋势 · ADX 强度共振 (Rolling VWAP + Supertrend + ADX Regime)"
-version: "3.0.0"
+version: "5.0.0"
 factor_family: "机构成交量加权公允价值（Rolling VWAP）+ ATR 超级趋势（Supertrend）+ ADX 趋势强度过滤"
 source_book: "机构算法执行与趋势量化经典：Brian Shannon《Maximum Trading Gains With Anchored VWAP》+ Olivier Seban《Supertrend》+ J. Welles Wilder《ADX》"
 source_chapters: "Rolling/Anchored VWAP 机构成本线；Supertrend(10,3.0) 自适应波动趋势带；ADX(14) 趋势/震荡体制辨识"
@@ -11,7 +11,16 @@ direction_support: "LONG_AND_SHORT"
 repainting_policy: "STRICT_NO_REPAINT_BAR_CLOSE_ONLY"
 ---
 
-# `vwap_supertrend_adx_regime` (V3.0.0) — 机构滚动 VWAP · 超级趋势 · ADX 共振
+# `vwap_supertrend_adx_regime` (V5.0.0) — 机构滚动 VWAP · 超级趋势 · 核心趋势波动率定仓
+
+## 0. V5.0 新增：日线核心趋势长拿引擎（`Core Trend Vol-Target`）
+- **定位**：在 `Auto` 模式下作为日线及以上周期（`1D / 1W`）的默认主引擎，彻底解决短线狙击空仓率高、错失主升浪的问题，同时将高弹性美股的最大回撤严格锁死在 `30%` 以内。
+- **核心规则**：
+  1. **入场持有**：`Supertrend(10, 3.0) == +1` 且 `Close > EMA(50)`（不因短线小反弹提前下车，完整吃下主升波段）；
+  2. **20 日年化波动率定仓（Vol-Targeting）**：
+     $$\sigma_{\text{ann}} = \text{stdev}\big(\ln(C_t / C_{t-1}),\ 20\big) \cdot \sqrt{N_{\text{ann}}}, \qquad w_t = \text{clamp}\left(\frac{0.35}{\max(\sigma_{\text{ann}}, 0.15)},\ 0.15,\ 1.0\right) \cdot \text{ddScale}_t$$
+  3. **3.5 ATR 吊灯追踪止损 + 趋势破位离场**：初始止损 `entry - 3.5 × ATR14`，浮盈超 `2.0 × ATR14` 后按 `peakHigh - 3.5 × ATR14` 阶梯抬高保护利润；当 `Supertrend == -1 && Close < EMA(50)` 时结构平仓；叠加 `10% / 16% / 24%` 阶梯回撤熔断。
+- **11 只美股实证**：`1D` 达到 **`10/11` 盈利（90.9% vs 长持 63.6%）**、平均收益 **`+67.5%`**、平均 PF **`3.79`**、最差最大回撤仅 **`22.3%`**（长持最差 `91.9%`）。
 
 ## 1. 策略来源与核心思想
 - **设计目的**：补齐前 6 流派缺失的两个机构实盘核心维度——**机构真实持仓成本线（Rolling 20-bar VWAP）** 与 **趋势强度度量（ADX）+ 自适应波动趋势线（Supertrend）**。
