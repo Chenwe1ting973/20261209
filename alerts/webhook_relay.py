@@ -25,15 +25,26 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHOOL_LABELS = {
-    "turtle_donchian": "海龟唐奇安",
-    "minervini_vcp": "米勒维尼VCP",
-    "sperandeo_123_2b": "维克托123/2B",
-    "bollinger_stat": "布林统计双态",
-    "coulling_vpa": "威科夫VPA",
+    "turtle_donchian": "海龟唐奇安 V2",
+    "minervini_vcp": "米勒维尼VCP V2",
+    "sperandeo_123_2b": "维克托BOS/2B V2",
+    "bollinger_stat": "布林回踩/背离 V2",
+    "coulling_vpa": "威科夫VPA V2",
+    "box_trendline_stall": "趋势线/箱体/放量滞涨",
 }
 
 
 def format_message(data: dict) -> tuple[str, str]:
+    event = str(data.get("event", "")).upper()
+    if event in ("LIVE_HV_STALLING", "LIVE_BREAKDOWN"):
+        symbol = data.get("symbol") or data.get("ticker") or "UNKNOWN"
+        tf = data.get("timeframe", "-")
+        price = data.get("price", "-")
+        ev_cn = "⚠️ 盘中实时放量滞涨预警" if event == "LIVE_HV_STALLING" else "🚨 盘中实时箱体/趋势线破位预警"
+        title = f"{ev_cn} [{symbol} | {tf}]"
+        body = f"标的：{symbol} ({tf})\n实时价格：{price}\n事件：{ev_cn}\n提示：属于盘中实时预警，请结合盘口与仓位风控及时检查止损/止盈。"
+        return title, body
+
     direction = str(data.get("direction", "UNKNOWN")).upper()
     is_buy = direction == "BUY"
     emoji = "🟢" if is_buy else "🔴"

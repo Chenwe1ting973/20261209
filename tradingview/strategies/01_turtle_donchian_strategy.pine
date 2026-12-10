@@ -1,134 +1,137 @@
 //@version=6
 // ============================================================================
-// Skill 1: turtle_donchian_trend — 海龟唐奇安通道趋势跟踪 (Backtest Strategy)
-// Source: 《海龟交易法则》(Way of the Turtle), 附录《原版海龟交易法则》PDF p.245-267
-// Constraints: Strict No-Repainting (barstate.isconfirmed), Commission + Slippage included
+// Skill 1 (V2.0.0): turtle_donchian_trend — 海龟唐奇安趋势跟踪 [Strategy]
 // ============================================================================
-strategy("Skill 1 | Turtle Donchian Strategy [No-Repaint]", shorttitle = "ST1 Turtle", overlay = true,
-  initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
-  commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
-  pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("SK1 V2 Strategy: Turtle Donchian Trend [No-Repaint]", shorttitle = "SK1-Strat V2", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpCore     = "核心通道与系统设置"
-string systemMode  = input.string("S1_20_10", "海龟系统模式", options = ["S1_20_10", "S2_55_20", "Custom"], group = grpCore)
-int    customEnt   = input.int(20, "自定义入场周期 (Custom)", minval = 5, maxval = 120, group = grpCore)
-int    customExt   = input.int(10, "自定义退出周期 (Custom)", minval = 3, maxval = 60, group = grpCore)
-int    failsafeLen = input.int(55, "S1 保障性突破周期", minval = 20, maxval = 120, group = grpCore)
-bool   useS1Filter = input.bool(true, "启用 S1 上次盈利跳过过滤", group = grpCore)
+string grpCore   = "核心参数 (V2.0)"
+string sysMode   = input.string("S1_20_10", "系统选择", options = ["S1_20_10", "S2_55_20"], group = grpCore)
+bool   useS1Filt = input.bool(false, "启用 S1 上次盈利跳过过滤", group = grpCore)
+bool   useRegime = input.bool(true, "启用 55 期纯通道中轨顺势过滤", group = grpCore)
+int    regLen    = input.int(55, "大趋势中轨通道周期", minval = 30, maxval = 120, group = grpCore)
+int    atrLen    = input.int(20, "海龟 N 周期 (ATR)", minval = 10, maxval = 30, group = grpCore)
+float  stopMult  = input.float(2.0, "初始止损倍数 (N)", minval = 1.2, maxval = 3.0, step = 0.1, group = grpCore)
+float  trailMult = input.float(2.2, "盈利 1N 后吊灯追踪倍数 (N)", minval = 1.5, maxval = 3.5, step = 0.1, group = grpCore)
+float  maxExtN   = input.float(2.5, "突破最大透支上限 (N)", minval = 1.5, maxval = 4.0, step = 0.1, group = grpCore)
+float  minClsPos = input.float(0.55, "突破柱收盘强度下限", minval = 0.45, maxval = 0.75, step = 0.05, group = grpCore)
+string tradeDir  = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpCore)
+bool   useHardSL = input.bool(true, "启用保护性硬止损单", group = grpCore)
 
-string grpRisk     = "波动率 N、方向与回测区间"
-int    atrLen      = input.int(20, "海龟 N 值 (ATR 周期)", minval = 5, maxval = 50, group = grpRisk)
-float  stopNMult   = input.float(2.0, "初始止损倍数 (N)", minval = 0.5, maxval = 4.0, step = 0.25, group = grpRisk)
-string tradeDir    = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpRisk)
-bool   useHardStop = input.bool(true, "启用盘中硬止损单 (strategy.exit)", group = grpRisk)
-bool   useDateFilt = input.bool(false, "启用回测时间段过滤", group = grpRisk)
-int    startTime   = input.time(timestamp("2020-01-01 00:00 +0000"), "开始日期", group = grpRisk)
-int    endTime     = input.time(timestamp("2030-01-01 00:00 +0000"), "结束日期", group = grpRisk)
+float eps    = 1e-10
+int   entLen = sysMode == "S1_20_10" ? 20 : 55
+int   extLen = sysMode == "S1_20_10" ? 10 : 20
+float nVal   = ta.atr(atrLen)
 
-// ── 2. Unconditional Series Precomputation ──────────────────────────────────
-int entryLen = systemMode == "S1_20_10" ? 20 : (systemMode == "S2_55_20" ? 55 : customEnt)
-int exitLen  = systemMode == "S1_20_10" ? 10 : (systemMode == "S2_55_20" ? 20 : customExt)
+float uEntry = ta.highest(high, entLen)[1]
+float dEntry = ta.lowest(low, entLen)[1]
+float uExit  = ta.highest(high, extLen)[1]
+float dExit  = ta.lowest(low, extLen)[1]
+float uReg   = ta.highest(high, regLen)[1]
+float dReg   = ta.lowest(low, regLen)[1]
+float mReg   = (uReg + dReg) * 0.5
+float mReg5  = mReg[5]
 
-float nVal    = ta.atr(atrLen)
-float uEntry  = ta.highest(high, entryLen)[1]
-float dEntry  = ta.lowest(low, entryLen)[1]
-float uExit   = ta.highest(high, exitLen)[1]
-float dExit   = ta.lowest(low, exitLen)[1]
-float uFs     = ta.highest(high, failsafeLen)[1]
-float dFs     = ta.lowest(low, failsafeLen)[1]
+float barRng   = math.max(high - low, eps)
+float closePos = (close - low) / barRng
+float extLong  = not na(uEntry) ? (close - uEntry) / math.max(nVal, eps) : 0.0
+float extShort = not na(dEntry) ? (dEntry - close) / math.max(nVal, eps) : 0.0
 
-bool rawLong  = not na(uEntry) and close > uEntry
-bool rawShort = not na(dEntry) and close < dEntry
-bool fsLong   = not na(uFs) and close > uFs
-bool fsShort  = not na(dFs) and close < dFs
-bool inWindow = not useDateFilt or (time >= startTime and time <= endTime)
+bool chanValid = not na(uEntry) and not na(dEntry) and (uEntry - dEntry) >= 1.5 * nVal
+bool regLong   = not useRegime or (not na(mReg) and not na(mReg5) and close > mReg and mReg >= mReg5)
+bool regShort  = not useRegime or (not na(mReg) and not na(mReg5) and close < mReg and mReg <= mReg5)
 
-// ── 3. Confirmed-Bar State Machine & Order Execution ────────────────────────
-var int   virtDir     = 0
-var float virtEntryPx = na
-var float virtEntryN  = na
-var bool  lastS1Win   = false
+bool rawLong  = chanValid and close > uEntry and closePos >= minClsPos and extLong <= maxExtN and regLong
+bool rawShort = chanValid and close < dEntry and closePos <= (1.0 - minClsPos) and extShort <= maxExtN and regShort
+bool fsLong   = chanValid and not na(uReg) and close > uReg and closePos >= minClsPos and extLong <= maxExtN
+bool fsShort  = chanValid and not na(dReg) and close < dReg and closePos <= (1.0 - minClsPos) and extShort <= maxExtN
 
-var float activeStopLong  = na
-var float activeStopShort = na
+var int   virtDir  = 0
+var float virtPx   = na
+var float virtN    = na
+var bool  lastWin  = false
+var float entPx    = na
+var float entN     = na
+var float peakH    = na
+var float troughL  = na
+var float actStopL = na
+var float actStopS = na
 
 bool allowLong  = tradeDir == "Both" or tradeDir == "Long Only"
 bool allowShort = tradeDir == "Both" or tradeDir == "Short Only"
 
 if barstate.isconfirmed
-    bool applyFilter = (systemMode == "S1_20_10") and useS1Filter
-    bool bullTrig = applyFilter ? ((rawLong and not lastS1Win) or fsLong) : rawLong
-    bool bearTrig = applyFilter ? ((rawShort and not lastS1Win) or fsShort) : rawShort
+    bool applyFilt = (sysMode == "S1_20_10") and useS1Filt
+    bool bullTrig  = applyFilt ? ((rawLong and not lastWin) or fsLong) : rawLong
+    bool bearTrig  = applyFilt ? ((rawShort and not lastWin) or fsShort) : rawShort
 
-    // Channel exit checks on confirmed bar close
     if strategy.position_size > 0
-        bool chExitLong = not na(dExit) and close < dExit
-        bool closeStopL = not na(activeStopLong) and close <= activeStopLong
-        if chExitLong or closeStopL
-            strategy.close("Long", comment = chExitLong ? "ChExit-L" : "StopClose-L")
-            activeStopLong := na
+        peakH := na(peakH) ? high : math.max(peakH, high)
+        if not na(entPx) and not na(entN) and peakH >= entPx + entN
+            float candSL = peakH - trailMult * nVal
+            actStopL := na(actStopL) ? candSL : math.max(actStopL, candSL)
+        if (not na(dExit) and close < dExit) or (not na(actStopL) and close <= actStopL)
+            strategy.close("TurtleL", comment = "Exit-L")
+            actStopL := na
+            peakH := na
+    else if strategy.position_size < 0
+        troughL := na(troughL) ? low : math.min(troughL, low)
+        if not na(entPx) and not na(entN) and troughL <= entPx - entN
+            float candSS = troughL + trailMult * nVal
+            actStopS := na(actStopS) ? candSS : math.min(actStopS, candSS)
+        if (not na(uExit) and close > uExit) or (not na(actStopS) and close >= actStopS)
+            strategy.close("TurtleS", comment = "Exit-S")
+            actStopS := na
+            troughL := na
 
-    if strategy.position_size < 0
-        bool chExitShort = not na(uExit) and close > uExit
-        bool closeStopS  = not na(activeStopShort) and close >= activeStopShort
-        if chExitShort or closeStopS
-            strategy.close("Short", comment = chExitShort ? "ChExit-S" : "StopClose-S")
-            activeStopShort := na
+    if bullTrig and allowLong and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("TurtleS", comment = "Rev-L")
+        strategy.entry("TurtleL", strategy.long)
+        entPx := close
+        entN := nVal
+        peakH := high
+        troughL := na
+        actStopL := close - stopMult * nVal
+        actStopS := na
+    else if bearTrig and allowShort and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("TurtleL", comment = "Rev-S")
+        strategy.entry("TurtleS", strategy.short)
+        entPx := close
+        entN := nVal
+        troughL := low
+        peakH := na
+        actStopS := close + stopMult * nVal
+        actStopL := na
 
-    // Entry execution (orders fill on next bar open)
-    if inWindow
-        if bullTrig and allowLong and strategy.position_size <= 0
-            if strategy.position_size < 0
-                strategy.close("Short", comment = "Rev-to-L")
-            strategy.entry("Long", strategy.long)
-            activeStopLong := close - stopNMult * nVal
-            activeStopShort := na
-        else if bearTrig and allowShort and strategy.position_size >= 0
-            if strategy.position_size > 0
-                strategy.close("Long", comment = "Rev-to-S")
-            strategy.entry("Short", strategy.short)
-            activeStopShort := close + stopNMult * nVal
-            activeStopLong := na
-
-    // Virtual S1 filter update
     if virtDir == 1
-        bool virtStopHit = not na(virtEntryPx) and not na(virtEntryN) and close <= virtEntryPx - stopNMult * virtEntryN
-        bool virtChExit  = not na(dExit) and close < dExit
-        if virtStopHit
-            lastS1Win := false
+        if close <= virtPx - stopMult * virtN
+            lastWin := false
             virtDir := 0
-        else if virtChExit
-            lastS1Win := close > virtEntryPx
+        else if not na(dExit) and close < dExit
+            lastWin := close > virtPx
             virtDir := 0
     else if virtDir == -1
-        bool virtStopHit = not na(virtEntryPx) and not na(virtEntryN) and close >= virtEntryPx + stopNMult * virtEntryN
-        bool virtChExit  = not na(uExit) and close > uExit
-        if virtStopHit
-            lastS1Win := false
+        if close >= virtPx + stopMult * virtN
+            lastWin := false
             virtDir := 0
-        else if virtChExit
-            lastS1Win := close < virtEntryPx
+        else if not na(uExit) and close > uExit
+            lastWin := close < virtPx
             virtDir := 0
-
     if virtDir == 0
         if rawLong
             virtDir := 1
-            virtEntryPx := close
-            virtEntryN := nVal
+            virtPx := close
+            virtN := nVal
         else if rawShort
             virtDir := -1
-            virtEntryPx := close
-            virtEntryN := nVal
+            virtPx := close
+            virtN := nVal
 
-// Protective intrabar hard stop (only active after entry is filled)
-if useHardStop and strategy.position_size > 0 and not na(activeStopLong)
-    strategy.exit("SL-Long", from_entry = "Long", stop = activeStopLong)
-if useHardStop and strategy.position_size < 0 and not na(activeStopShort)
-    strategy.exit("SL-Short", from_entry = "Short", stop = activeStopShort)
+if useHardSL and strategy.position_size > 0 and not na(actStopL)
+    strategy.exit("SL-TL", from_entry = "TurtleL", stop = actStopL)
+if useHardSL and strategy.position_size < 0 and not na(actStopS)
+    strategy.exit("SL-TS", from_entry = "TurtleS", stop = actStopS)
 
-// ── 4. Visual Reference ─────────────────────────────────────────────────────
-plot(uEntry, "Entry Upper", color = color.new(color.teal, 40))
-plot(dEntry, "Entry Lower", color = color.new(color.red, 40))
-plot(strategy.position_size > 0 ? activeStopLong : na, "Long 2N Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(strategy.position_size < 0 ? activeStopShort : na, "Short 2N Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size > 0 ? actStopL : na, "Active Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size < 0 ? actStopS : na, "Active Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)

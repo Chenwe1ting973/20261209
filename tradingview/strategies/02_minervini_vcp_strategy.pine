@@ -1,152 +1,132 @@
 //@version=6
 // ============================================================================
-// Skill 2: minervini_vcp_sepa — 米勒维尼趋势模板与 VCP 波动收缩 (Backtest Strategy)
-// Source: 《股票魔法师》(Trade Like a Stock Market Wizard), Ch 5, Ch 10, Ch 13
-// Constraints: Strict No-Repainting (barstate.isconfirmed + lookahead_off), Commission + Slippage
+// Skill 2 (V2.0.0): minervini_vcp_sepa — 米勒维尼趋势架构与 VCP [Strategy]
 // ============================================================================
-strategy("Skill 2 | Minervini VCP Strategy [No-Repaint]", shorttitle = "ST2 Minervini", overlay = true,
-  initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
-  commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
-  pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("SK2 V2 Strategy: Minervini Trend & Armed VCP [No-Repaint]", shorttitle = "SK2-Strat V2", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpTrend   = "趋势模板设置 (第5章)"
-int    maFastLen  = input.int(50, "短期均线 (SMA50)", minval = 10, maxval = 100, group = grpTrend)
-int    maMidLen   = input.int(150, "中期均线 (SMA150)", minval = 30, maxval = 200, group = grpTrend)
-int    maSlowLen  = input.int(200, "长期均线 (SMA200)", minval = 50, maxval = 300, group = grpTrend)
-int    slopeLen   = input.int(20, "200 均线趋势确认回溯", minval = 5, maxval = 100, group = grpTrend)
-int    hlLen      = input.int(252, "高低点区间回溯", minval = 50, maxval = 300, group = grpTrend)
-float  minAbvLow  = input.float(30.0, "高于区间最低点最小涨幅 % (日内建议5~10)", minval = 1.0, maxval = 100.0, step = 1.0, group = grpTrend)
-float  maxBlwHigh = input.float(25.0, "距区间最高点最大回撤 %", minval = 2.0, maxval = 50.0, step = 1.0, group = grpTrend)
-bool   useHtfDay  = input.bool(false, "日内叠加日线 Stage2/4 过滤 (lookahead_off)", group = grpTrend)
+string grpCore   = "核心参数 (V2.0)"
+bool   autoIntra = input.bool(true, "日内周期自动映射 EMA21/SMA50/SMA150", group = grpCore)
+int    armBars   = input.int(6, "VCP 波动收缩上膛记忆 K 线数", minval = 2, maxval = 15, group = grpCore)
+bool   enPullbk  = input.bool(true, "启用 Stage2/4 回踩 EMA21 企稳买点", group = grpCore)
+bool   allowS4   = input.bool(true, "启用对称 Stage4 空头", group = grpCore)
+float  maxStopD  = input.float(6.0, "日线最大硬止损 (%)", minval = 2.0, maxval = 10.0, step = 0.5, group = grpCore)
+float  beRMult   = input.float(2.0, "盈利保本倍数 (R)", minval = 1.2, maxval = 3.5, step = 0.2, group = grpCore)
+string tradeDir  = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpCore)
 
-string grpVcp     = "VCP 波动收缩设置 (第10章)"
-int    vcpLongW   = input.int(30, "VCP 早期宽幅窗口", minval = 15, maxval = 60, group = grpVcp)
-int    vcpMidW    = input.int(15, "VCP 中期收缩窗口", minval = 8, maxval = 40, group = grpVcp)
-int    vcpTightW  = input.int(6, "VCP 末期紧缩/枢轴窗口", minval = 3, maxval = 15, group = grpVcp)
-float  tightMax   = input.float(8.0, "末期紧缩最大振幅 % (5m可调至2~3)", minval = 0.5, maxval = 20.0, step = 0.5, group = grpVcp)
-float  maxBaseDep = input.float(50.0, "拒绝深度纠正上限 %", minval = 10.0, maxval = 70.0, step = 5.0, group = grpVcp)
+float eps    = 1e-10
+float atr5   = ta.atr(5)
+float atr14  = ta.atr(14)
+float atr20  = ta.atr(20)
+float ema21  = ta.ema(close, 21)
+float sma50  = ta.sma(close, 50)
+float sma150 = ta.sma(close, 150)
+float sma200 = ta.sma(close, 200)
+float vol5   = ta.sma(volume, 5)
+float vol30  = ta.sma(volume, 30)
 
-string grpRisk    = "风控止损、方向与回测区间"
-float  maxStopPct = input.float(8.0, "硬止损最大跌幅 % (原文<=10%)", minval = 0.5, maxval = 12.0, step = 0.5, group = grpRisk)
-string tradeDir   = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpRisk)
-bool   useHardStop = input.bool(true, "启用盘中硬止损单 (strategy.exit)", group = grpRisk)
-bool   useDateFilt = input.bool(false, "启用回测时间段过滤", group = grpRisk)
-int    startTime  = input.time(timestamp("2020-01-01 00:00 +0000"), "开始日期", group = grpRisk)
-int    endTime    = input.time(timestamp("2030-01-01 00:00 +0000"), "结束日期", group = grpRisk)
+bool  isIntra  = autoIntra and timeframe.isintraday
+bool  isShInt  = isIntra and timeframe.multiplier <= 15
+float stopCap  = isIntra ? (isShInt ? 2.5 : 3.5) : maxStopD
 
-// ── 2. Stage Regime Helper & Precomputation ─────────────────────────────────
-f_stage_regime(int _fLen, int _mLen, int _sLen, int _slLen, int _hlLen, float _minLow, float _maxHigh) =>
-    float _maF = ta.sma(close, _fLen)
-    float _maM = ta.sma(close, _mLen)
-    float _maS = ta.sma(close, _sLen)
-    float _hi  = ta.highest(high, _hlLen)
-    float _lo  = ta.lowest(low, _hlLen)
-    float _rng = math.max(_hi - _lo, 1e-10)
-    float _rsProxy = (close - _lo) / _rng
-    bool _s2 = not na(_maS) and not na(_maS[_slLen]) and close > _maF and _maF > _maM and _maM > _maS and _maS > _maS[_slLen] and close >= _lo * (1.0 + _minLow / 100.0) and close >= _hi * (1.0 - _maxHigh / 100.0) and _rsProxy >= 0.70
-    bool _s4 = not na(_maS) and not na(_maS[_slLen]) and close < _maF and _maF < _maM and _maM < _maS and _maS < _maS[_slLen] and close <= _lo * (1.0 + _maxHigh / 100.0) and _rsProxy <= 0.30
-    _s2 ? 1 : (_s4 ? -1 : 0)
+float maFast   = isIntra ? ema21 : sma50
+float maMid    = isIntra ? sma50 : sma150
+float maSlow   = isIntra ? sma150 : sma200
+float maSlowPr = isIntra ? sma150[15] : sma200[20]
+float hiWin    = isIntra ? ta.highest(high, 120) : ta.highest(high, 252)
+float loWin    = isIntra ? ta.lowest(low, 120) : ta.lowest(low, 252)
+float rsPos    = (close - loWin) / math.max(hiWin - loWin, eps)
 
-float ma20  = ta.sma(close, 20)
-float ma50  = ta.sma(close, maFastLen)
-float ma150 = ta.sma(close, maMidLen)
-float ma200 = ta.sma(close, maSlowLen)
-float atr5  = ta.atr(5)
-float atr14 = ta.atr(14)
-float atr20 = ta.atr(20)
-float vol5  = ta.sma(volume, 5)
-float vol50 = ta.sma(volume, 50)
+bool stage2Ok = not na(maSlow) and not na(maSlowPr) and close > maFast and maFast > maMid and maMid > maSlow and maSlow > maSlowPr and rsPos >= 0.65
+bool stage4Ok = allowS4 and not na(maSlow) and not na(maSlowPr) and close < maFast and maFast < maMid and maMid < maSlow and maSlow < maSlowPr and rsPos <= 0.35
 
-int localRegime    = f_stage_regime(maFastLen, maMidLen, maSlowLen, slopeLen, hlLen, minAbvLow, maxBlwHigh)
-int htfDailyRegime = request.security(syminfo.tickerid, "D", f_stage_regime(50, 150, 200, 20, 252, 30.0, 25.0)[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+float hiT  = ta.highest(high, 6)[1]
+float loT  = ta.lowest(low, 6)[1]
+float hiB  = ta.highest(high, 24)[1]
+float loB  = ta.lowest(low, 24)[1]
+float rT   = not na(hiT) and hiT > 0 ? (hiT - loT) / hiT : 1.0
+float rB   = not na(hiB) and hiB > 0 ? (hiB - loB) / hiB : 1.0
+bool atrSq = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
+bool atrDp = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.78)
+bool volDr = not na(vol30[1]) and vol30[1] > 0 and (vol5[1] / vol30[1] < 0.95)
+bool vcpTight = ((rT < 0.72 * rB and rB <= 0.45) or atrSq) and (volDr or atrDp)
 
-bool stage2Ok = localRegime == 1 and (not useHtfDay or nz(htfDailyRegime, 0) == 1)
-bool stage4Ok = localRegime == -1 and (not useHtfDay or nz(htfDailyRegime, 0) == -1)
+float barRng   = math.max(high - low, eps)
+float closePos = (close - low) / barRng
+float recLo3   = ta.lowest(low, 3)
+float recHi3   = ta.highest(high, 3)
+float recLo3P  = ta.lowest(low, 3)[1]
+float recHi3P  = ta.highest(high, 3)[1]
 
-float hiEarly = ta.highest(high, vcpLongW)[1]
-float loEarly = ta.lowest(low, vcpLongW)[1]
-float hiMid   = ta.highest(high, vcpMidW)[1]
-float loMid   = ta.lowest(low, vcpMidW)[1]
-float hiTight = ta.highest(high, vcpTightW)[1]
-float loTight = ta.lowest(low, vcpTightW)[1]
-
-float rEarly = not na(hiEarly) and hiEarly > 0 ? (hiEarly - loEarly) / hiEarly * 100.0 : 100.0
-float rMid   = not na(hiMid) and hiMid > 0 ? (hiMid - loMid) / hiMid * 100.0 : 100.0
-float rTight = not na(hiTight) and hiTight > 0 ? (hiTight - loTight) / hiTight * 100.0 : 100.0
-
-bool atrSqueeze = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
-bool volDryUp   = not na(vol50[1]) and vol50[1] > 0 and (vol5[1] / vol50[1] < 0.90)
-bool vcpReady   = (rTight < rMid) and (rMid <= rEarly) and (rTight <= tightMax) and (rEarly <= maxBaseDep) and (atrSqueeze or volDryUp)
-
-bool rawBullTrig = stage2Ok and vcpReady and not na(hiTight) and close > hiTight and close > open
-bool rawBearTrig = stage4Ok and vcpReady and not na(loTight) and close < loTight and close < open
-bool inWindow    = not useDateFilt or (time >= startTime and time <= endTime)
+var int   armCnt = 0
+var float pivHi  = na
+var float pivLo  = na
+var float entPx  = na
+var float initSL = na
+var float actSL  = na
+var float initSS = na
+var float actSS  = na
+var int   blwDef = 0
+var int   abvDef = 0
 
 bool allowLong  = tradeDir == "Both" or tradeDir == "Long Only"
 bool allowShort = tradeDir == "Both" or tradeDir == "Short Only"
 
-// ── 3. Confirmed-Bar Order Execution ────────────────────────────────────────
-var float initStopL    = na
-var float activeStopL  = na
-var float initStopS    = na
-var float activeStopS  = na
-var int   belowMa20Cnt = 0
-var int   aboveMa20Cnt = 0
-
 if barstate.isconfirmed
-    belowMa20Cnt := (not na(ma20) and close < ma20) ? (belowMa20Cnt + 1) : 0
-    aboveMa20Cnt := (not na(ma20) and close > ma20) ? (aboveMa20Cnt + 1) : 0
+    if vcpTight
+        armCnt := armBars
+        pivHi := hiT
+        pivLo := loT
+    else if armCnt > 0
+        armCnt := armCnt - 1
 
-    // 3R breakeven raise using actual average entry price
-    if strategy.position_size > 0 and not na(initStopL)
-        float avgPx = strategy.position_avg_price
-        float riskL = avgPx - initStopL
-        if riskL > 0 and close >= avgPx + 3.0 * riskL
-            activeStopL := math.max(activeStopL, avgPx)
-        if (not na(ma50) and close < ma50) or (belowMa20Cnt >= 2) or (not na(activeStopL) and close <= activeStopL)
-            strategy.close("Long", comment = close < ma50 ? "BelowSMA50" : (belowMa20Cnt >= 2 ? "BelowSMA20x2" : "StopClose-L"))
-            initStopL := na
-            activeStopL := na
+    bool vcpArmed = armCnt > 0
+    bool notExtL  = close <= ema21 + 3.0 * atr14
+    bool notExtS  = close >= ema21 - 3.0 * atr14
 
-    if strategy.position_size < 0 and not na(initStopS)
-        float avgPx = strategy.position_avg_price
-        float riskS = initStopS - avgPx
-        if riskS > 0 and close <= avgPx - 3.0 * riskS
-            activeStopS := math.min(activeStopS, avgPx)
-        if (not na(ma50) and close > ma50) or (aboveMa20Cnt >= 2) or (not na(activeStopS) and close >= activeStopS)
-            strategy.close("Short", comment = close > ma50 ? "AboveSMA50" : (aboveMa20Cnt >= 2 ? "AboveSMA20x2" : "StopClose-S"))
-            initStopS := na
-            activeStopS := na
+    bool bullTrig = (stage2Ok and vcpArmed and not na(pivHi) and close > pivHi and close > open and closePos >= 0.55 and notExtL) or (enPullbk and stage2Ok and recLo3P <= ema21 + 0.5 * atr14 and close > ema21 and close > high[1] and close > open and closePos >= 0.60 and notExtL)
+    bool bearTrig = (stage4Ok and vcpArmed and not na(pivLo) and close < pivLo and close < open and closePos <= 0.45 and notExtS) or (enPullbk and stage4Ok and recHi3P >= ema21 - 0.5 * atr14 and close < ema21 and close < low[1] and close < open and closePos <= 0.40 and notExtS)
 
-    if inWindow
-        if rawBullTrig and allowLong and strategy.position_size <= 0
-            if strategy.position_size < 0
-                strategy.close("Short", comment = "Rev-to-L")
-            strategy.entry("Long", strategy.long)
-            float sL = math.max(nz(loTight, close - 1.5 * atr14) - 0.1 * atr14, close * (1.0 - maxStopPct / 100.0))
-            initStopL := sL
-            activeStopL := sL
-            initStopS := na
-            activeStopS := na
-        else if rawBearTrig and allowShort and strategy.position_size >= 0
-            if strategy.position_size > 0
-                strategy.close("Long", comment = "Rev-to-S")
-            strategy.entry("Short", strategy.short)
-            float sS = math.min(nz(hiTight, close + 1.5 * atr14) + 0.1 * atr14, close * (1.0 + maxStopPct / 100.0))
-            initStopS := sS
-            activeStopS := sS
-            initStopL := na
-            activeStopL := na
+    blwDef := close < ema21 - 0.5 * atr14 ? blwDef + 1 : 0
+    abvDef := close > ema21 + 0.5 * atr14 ? abvDef + 1 : 0
 
-if useHardStop and strategy.position_size > 0 and not na(activeStopL)
-    strategy.exit("SL-Long", from_entry = "Long", stop = activeStopL)
-if useHardStop and strategy.position_size < 0 and not na(activeStopS)
-    strategy.exit("SL-Short", from_entry = "Short", stop = activeStopS)
+    if strategy.position_size > 0
+        if not na(entPx) and not na(initSL) and close >= entPx + beRMult * (entPx - initSL)
+            actSL := math.max(actSL, entPx)
+        if close < sma50 or blwDef >= 2 or (not na(actSL) and close <= actSL)
+            strategy.close("VcpL", comment = "Exit-L")
+            actSL := na
+    else if strategy.position_size < 0
+        if not na(entPx) and not na(initSS) and close <= entPx - beRMult * (initSS - entPx)
+            actSS := math.min(actSS, entPx)
+        if close > sma50 or abvDef >= 2 or (not na(actSS) and close >= actSS)
+            strategy.close("VcpS", comment = "Exit-S")
+            actSS := na
 
-// ── 4. Visual Reference ─────────────────────────────────────────────────────
-plot(ma50, "SMA 50", color = color.new(color.aqua, 30))
-plot(ma150, "SMA 150", color = color.new(color.orange, 35))
-plot(ma200, "SMA 200", color = color.new(color.yellow, 20), linewidth = 2)
-plot(strategy.position_size > 0 ? activeStopL : na, "Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(strategy.position_size < 0 ? activeStopS : na, "Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+    if bullTrig and allowLong and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("VcpS", comment = "Rev-L")
+        strategy.entry("VcpL", strategy.long)
+        entPx := close
+        float structL = math.min(nz(pivLo, recLo3), recLo3) - 0.35 * atr14
+        initSL := math.max(math.min(structL, close - 1.2 * atr14), close * (1.0 - stopCap / 100.0))
+        actSL := initSL
+        actSS := na
+        armCnt := 0
+    else if bearTrig and allowShort and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("VcpL", comment = "Rev-S")
+        strategy.entry("VcpS", strategy.short)
+        entPx := close
+        float structS = math.max(nz(pivHi, recHi3), recHi3) + 0.35 * atr14
+        initSS := math.min(math.max(structS, close + 1.2 * atr14), close * (1.0 + stopCap / 100.0))
+        actSS := initSS
+        actSL := na
+        armCnt := 0
+
+if strategy.position_size > 0 and not na(actSL)
+    strategy.exit("SL-VL", from_entry = "VcpL", stop = actSL)
+if strategy.position_size < 0 and not na(actSS)
+    strategy.exit("SL-VS", from_entry = "VcpS", stop = actSS)
+
+plot(strategy.position_size > 0 ? actSL : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size < 0 ? actSS : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)

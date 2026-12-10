@@ -1,204 +1,177 @@
 //@version=6
 // ============================================================================
-// Skill 2: minervini_vcp_sepa — 米勒维尼趋势模板与 VCP 波动收缩 (Indicator)
-// Source: 《股票魔法师》(Trade Like a Stock Market Wizard), Ch 5 (PDF p.73-93), Ch 10 (p.228-284), Ch 13 (p.357-367)
-// Constraints: Strict No-Repainting (barstate.isconfirmed + lookahead_off for HTF Daily)
-// Output Contract: vote {-1, 0, +1}, score [-100, +100], trigger {-1, 0, +1}, stopLong, stopShort
+// Skill 2 (V2.0.0): minervini_vcp_sepa — 米勒维尼趋势架构与 VCP [Indicator]
+// Upgrades: Intraday EMA21/SMA50/SMA150 + 6-Bar Armed VCP Memory + Pullback Buy
+//           + 2R Breakeven + Safe >=1.2 ATR Stop Floor
 // ============================================================================
-indicator("Skill 2 | Minervini Stage2/4 + VCP [No-Repaint]", shorttitle = "SK2 Minervini", overlay = true, max_labels_count = 500)
+indicator("SK2 V2: Minervini Trend & Armed VCP [No-Repaint]", shorttitle = "SK2 VCP V2", overlay = true)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpTrend   = "趋势模板设置 (第5章)"
-int    maFastLen  = input.int(50, "短期均线 (SMA50)", minval = 10, maxval = 100, group = grpTrend)
-int    maMidLen   = input.int(150, "中期均线 (SMA150)", minval = 30, maxval = 200, group = grpTrend)
-int    maSlowLen  = input.int(200, "长期均线 (SMA200)", minval = 50, maxval = 300, group = grpTrend)
-int    slopeLen   = input.int(20, "200 均线趋势确认回溯", minval = 5, maxval = 100, group = grpTrend)
-int    hlLen      = input.int(252, "高低点区间回溯 (52W=252)", minval = 50, maxval = 300, group = grpTrend)
-float  minAbvLow  = input.float(30.0, "高于区间最低点最小涨幅 % (日内建议调至5~10)", minval = 1.0, maxval = 100.0, step = 1.0, group = grpTrend)
-float  maxBlwHigh = input.float(25.0, "距区间最高点最大回撤 % (原文<=25%)", minval = 2.0, maxval = 50.0, step = 1.0, group = grpTrend)
-bool   useHtfDay  = input.bool(false, "日内叠加日线 Stage2/4 跨周期过滤 (lookahead_off)", group = grpTrend)
-bool   allowShort = input.bool(true, "启用对称 Stage4 空头破位 (美股 Put)", group = grpTrend)
+string grpCore   = "核心参数 (V2.0)"
+bool   autoIntra = input.bool(true, "日内周期自动映射 EMA21/SMA50/SMA150", group = grpCore)
+int    armBars   = input.int(6, "VCP 波动收缩上膛记忆 K 线数", minval = 2, maxval = 15, group = grpCore)
+bool   enPullbk  = input.bool(true, "启用 Stage2/4 回踩 EMA21 企稳买点", group = grpCore)
+bool   allowS4   = input.bool(true, "启用对称 Stage4 空头投票", group = grpCore)
+bool   useHtfDay = input.bool(false, "叠加日线 Stage2/4 过滤 (lookahead_off)", group = grpCore)
+float  maxStopD  = input.float(6.0, "日线最大硬止损 (%)", minval = 2.0, maxval = 10.0, step = 0.5, group = grpCore)
+float  beRMult   = input.float(2.0, "盈利保本倍数 (R)", minval = 1.2, maxval = 3.5, step = 0.2, group = grpCore)
+bool   showMAs   = input.bool(true, "绘制趋势架构均线", group = grpCore)
 
-string grpVcp     = "VCP 波动收缩设置 (第10章)"
-int    vcpLongW   = input.int(30, "VCP 早期宽幅窗口", minval = 15, maxval = 60, group = grpVcp)
-int    vcpMidW    = input.int(15, "VCP 中期收缩窗口", minval = 8, maxval = 40, group = grpVcp)
-int    vcpTightW  = input.int(6, "VCP 末期紧缩/枢轴窗口", minval = 3, maxval = 15, group = grpVcp)
-float  tightMax   = input.float(8.0, "末期紧缩最大振幅 % (5m可调至2~3)", minval = 0.5, maxval = 20.0, step = 0.5, group = grpVcp)
-float  maxBaseDep = input.float(50.0, "拒绝深度纠正上限 % (原文50%)", minval = 10.0, maxval = 70.0, step = 5.0, group = grpVcp)
-
-string grpRisk    = "风控止损与视觉 (第13章)"
-float  maxStopPct = input.float(8.0, "硬止损最大跌幅 % (原文<=10%)", minval = 0.5, maxval = 12.0, step = 0.5, group = grpRisk)
-bool   showMAs    = input.bool(true, "显示 50/150/200 均线", group = grpRisk)
-bool   showPivot  = input.bool(true, "显示紧缩枢轴与止损线", group = grpRisk)
-bool   showTable  = input.bool(true, "显示右上角状态卡片", group = grpRisk)
-
-// ── 2. Helper for Stage 2 / Stage 4 Evaluation (returns int: +1 / -1 / 0) ──
-f_stage_regime(int _fLen, int _mLen, int _sLen, int _slLen, int _hlLen, float _minLow, float _maxHigh) =>
-    float _maF = ta.sma(close, _fLen)
-    float _maM = ta.sma(close, _mLen)
-    float _maS = ta.sma(close, _sLen)
-    float _hi  = ta.highest(high, _hlLen)
-    float _lo  = ta.lowest(low, _hlLen)
-    float _rng = math.max(_hi - _lo, 1e-10)
-    float _rsProxy = (close - _lo) / _rng
-    bool _s2 = not na(_maS) and not na(_maS[_slLen]) and close > _maF and _maF > _maM and _maM > _maS and _maS > _maS[_slLen] and close >= _lo * (1.0 + _minLow / 100.0) and close >= _hi * (1.0 - _maxHigh / 100.0) and _rsProxy >= 0.70
-    bool _s4 = not na(_maS) and not na(_maS[_slLen]) and close < _maF and _maF < _maM and _maM < _maS and _maS < _maS[_slLen] and close <= _lo * (1.0 + _maxHigh / 100.0) and _rsProxy <= 0.30
-    _s2 ? 1 : (_s4 ? -1 : 0)
-
-// ── 3. Unconditional Series Precomputation (Zero Repainting) ────────────────
-float ma20  = ta.sma(close, 20)
-float ma50  = ta.sma(close, maFastLen)
-float ma150 = ta.sma(close, maMidLen)
-float ma200 = ta.sma(close, maSlowLen)
+float eps   = 1e-10
 float atr5  = ta.atr(5)
 float atr14 = ta.atr(14)
 float atr20 = ta.atr(20)
+float ema21 = ta.ema(close, 21)
+float sma50 = ta.sma(close, 50)
+float sma150 = ta.sma(close, 150)
+float sma200 = ta.sma(close, 200)
 float vol5  = ta.sma(volume, 5)
-float vol50 = ta.sma(volume, 50)
+float vol30 = ta.sma(volume, 30)
 
-int localRegime = f_stage_regime(maFastLen, maMidLen, maSlowLen, slopeLen, hlLen, minAbvLow, maxBlwHigh)
+bool  isIntra  = autoIntra and timeframe.isintraday
+bool  isShInt  = isIntra and timeframe.multiplier <= 15
+float stopCap  = isIntra ? (isShInt ? 2.5 : 3.5) : maxStopD
 
-// Strict zero-repainting HTF daily regime: prior closed daily bar [1] + lookahead_off
-int htfDailyRegime = request.security(syminfo.tickerid, "D", f_stage_regime(50, 150, 200, 20, 252, 30.0, 25.0)[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+float maFast   = isIntra ? ema21 : sma50
+float maMid    = isIntra ? sma50 : sma150
+float maSlow   = isIntra ? sma150 : sma200
+float maSlowPr = isIntra ? sma150[15] : sma200[20]
+float hiWin    = isIntra ? ta.highest(high, 120) : ta.highest(high, 252)
+float loWin    = isIntra ? ta.lowest(low, 120) : ta.lowest(low, 252)
+float rsPos    = (close - loWin) / math.max(hiWin - loWin, eps)
 
-bool stage2Ok = localRegime == 1 and (not useHtfDay or nz(htfDailyRegime, 0) == 1)
-bool stage4Ok = allowShort and localRegime == -1 and (not useHtfDay or nz(htfDailyRegime, 0) == -1)
+f_day_stage() =>
+    float d50  = ta.sma(close, 50)
+    float d150 = ta.sma(close, 150)
+    float d200 = ta.sma(close, 200)
+    float dHi  = ta.highest(high, 252)
+    float dLo  = ta.lowest(low, 252)
+    float dRs  = (close - dLo) / math.max(dHi - dLo, 1e-10)
+    bool d2 = not na(d200) and not na(d200[20]) and close > d50 and d50 > d150 and d150 > d200 and d200 > d200[20] and dRs >= 0.65
+    bool d4 = not na(d200) and not na(d200[20]) and close < d50 and d50 < d150 and d150 < d200 and d200 < d200[20] and dRs <= 0.35
+    d2 ? 1 : (d4 ? -1 : 0)
 
-// Shifted VCP range metrics (strictly prior bars 1..W)
-float hiEarly = ta.highest(high, vcpLongW)[1]
-float loEarly = ta.lowest(low, vcpLongW)[1]
-float hiMid   = ta.highest(high, vcpMidW)[1]
-float loMid   = ta.lowest(low, vcpMidW)[1]
-float hiTight = ta.highest(high, vcpTightW)[1]
-float loTight = ta.lowest(low, vcpTightW)[1]
+int htfDay = request.security(syminfo.tickerid, "D", f_day_stage()[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
 
-float rEarly = not na(hiEarly) and hiEarly > 0 ? (hiEarly - loEarly) / hiEarly * 100.0 : 100.0
-float rMid   = not na(hiMid) and hiMid > 0 ? (hiMid - loMid) / hiMid * 100.0 : 100.0
-float rTight = not na(hiTight) and hiTight > 0 ? (hiTight - loTight) / hiTight * 100.0 : 100.0
+bool stage2Ok = not na(maSlow) and not na(maSlowPr) and close > maFast and maFast > maMid and maMid > maSlow and maSlow > maSlowPr and rsPos >= 0.65 and (not useHtfDay or nz(htfDay, 0) == 1)
+bool stage4Ok = allowS4 and not na(maSlow) and not na(maSlowPr) and close < maFast and maFast < maMid and maMid < maSlow and maSlow < maSlowPr and rsPos <= 0.35 and (not useHtfDay or nz(htfDay, 0) == -1)
 
-bool atrSqueeze = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
-bool volDryUp   = not na(vol50[1]) and vol50[1] > 0 and (vol5[1] / vol50[1] < 0.90)
-bool vcpReady   = (rTight < rMid) and (rMid <= rEarly) and (rTight <= tightMax) and (rEarly <= maxBaseDep) and (atrSqueeze or volDryUp)
+float hiT  = ta.highest(high, 6)[1]
+float loT  = ta.lowest(low, 6)[1]
+float hiB  = ta.highest(high, 24)[1]
+float loB  = ta.lowest(low, 24)[1]
+float rT   = not na(hiT) and hiT > 0 ? (hiT - loT) / hiT : 1.0
+float rB   = not na(hiB) and hiB > 0 ? (hiB - loB) / hiB : 1.0
+bool atrSq = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
+bool atrDp = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.78)
+bool volDr = not na(vol30[1]) and vol30[1] > 0 and (vol5[1] / vol30[1] < 0.95)
+bool vcpTight = ((rT < 0.72 * rB and rB <= 0.45) or atrSq) and (volDr or atrDp)
 
-bool rawBullTrig = stage2Ok and vcpReady and not na(hiTight) and close > hiTight and close > open
-bool rawBearTrig = stage4Ok and vcpReady and not na(loTight) and close < loTight and close < open
+float barRng   = math.max(high - low, eps)
+float closePos = (close - low) / barRng
+float recLo3   = ta.lowest(low, 3)
+float recHi3   = ta.highest(high, 3)
+float recLo3P  = ta.lowest(low, 3)[1]
+float recHi3P  = ta.highest(high, 3)[1]
 
-// ── 4. Confirmed-Bar State Machine ──────────────────────────────────────────
-var int   state       = 0
-var float entryPx     = na
-var float initStopL   = na
-var float initStopS   = na
-var float activeStopL = na
-var float activeStopS = na
-var int   belowMa20Cnt = 0
-var int   aboveMa20Cnt = 0
+var int   armCnt   = 0
+var float pivHi    = na
+var float pivLo    = na
+var int   state    = 0
+var float entPx    = na
+var float initSL   = na
+var float actSL    = na
+var float initSS   = na
+var float actSS    = na
+var int   blwDef   = 0
+var int   abvDef   = 0
+var int   trigOut  = 0
 
-int triggerNow = 0
-
+trigOut := 0
 if barstate.isconfirmed
-    int prevState = state
+    if vcpTight
+        armCnt := armBars
+        pivHi := hiT
+        pivLo := loT
+    else if armCnt > 0
+        armCnt := armCnt - 1
 
-    // Track consecutive closes vs SMA20 (Ch 10 squat / failure rule, PDF p.279/283)
-    belowMa20Cnt := (not na(ma20) and close < ma20) ? (belowMa20Cnt + 1) : 0
-    aboveMa20Cnt := (not na(ma20) and close > ma20) ? (aboveMa20Cnt + 1) : 0
+    bool vcpArmed = armCnt > 0
+    bool notExtL  = close <= ema21 + 3.0 * atr14
+    bool notExtS  = close >= ema21 - 3.0 * atr14
 
-    // 3R Breakeven raise (Ch 13, PDF p.367)
-    if state == 1 and not na(entryPx) and not na(initStopL)
-        float riskL = entryPx - initStopL
-        if riskL > 0 and close >= entryPx + 3.0 * riskL
-            activeStopL := math.max(activeStopL, entryPx)
-    if state == -1 and not na(entryPx) and not na(initStopS)
-        float riskS = initStopS - entryPx
-        if riskS > 0 and close <= entryPx - 3.0 * riskS
-            activeStopS := math.min(activeStopS, entryPx)
+    bool vcpBull  = stage2Ok and vcpArmed and not na(pivHi) and close > pivHi and close > open and closePos >= 0.55 and notExtL
+    bool vcpBear  = stage4Ok and vcpArmed and not na(pivLo) and close < pivLo and close < open and closePos <= 0.45 and notExtS
 
-    // Exit checks: hard stop, below SMA50, or 2 consecutive closes below SMA20 (Ch 10 squat failure, PDF p.279/283)
-    bool exitLong  = state == 1 and ((not na(activeStopL) and close <= activeStopL) or (not na(ma50) and close < ma50) or (belowMa20Cnt >= 2))
-    bool exitShort = state == -1 and ((not na(activeStopS) and close >= activeStopS) or (not na(ma50) and close > ma50) or (aboveMa20Cnt >= 2))
+    bool pbBull   = enPullbk and stage2Ok and recLo3P <= ema21 + 0.5 * atr14 and close > ema21 and close > high[1] and close > open and closePos >= 0.60 and notExtL
+    bool pbBear   = enPullbk and stage4Ok and recHi3P >= ema21 - 0.5 * atr14 and close < ema21 and close < low[1] and close < open and closePos <= 0.40 and notExtS
 
-    if state == 1 and exitLong and not rawBearTrig
+    bool bullTrig = vcpBull or pbBull
+    bool bearTrig = vcpBear or pbBear
+
+    blwDef := close < ema21 - 0.5 * atr14 ? blwDef + 1 : 0
+    abvDef := close > ema21 + 0.5 * atr14 ? abvDef + 1 : 0
+
+    if state == 1 and not na(entPx) and not na(initSL)
+        float rkL = entPx - initSL
+        if rkL > 0 and close >= entPx + beRMult * rkL
+            actSL := math.max(actSL, entPx)
+    if state == -1 and not na(entPx) and not na(initSS)
+        float rkS = initSS - entPx
+        if rkS > 0 and close <= entPx - beRMult * rkS
+            actSS := math.min(actSS, entPx)
+
+    bool exitL = state == 1 and ((not na(actSL) and close <= actSL) or close < sma50 or blwDef >= 2)
+    bool exitS = state == -1 and ((not na(actSS) and close >= actSS) or close > sma50 or abvDef >= 2)
+
+    if state == 1 and exitL and not bearTrig
         state := 0
-        entryPx := na
-        initStopL := na
-        activeStopL := na
-    else if state == -1 and exitShort and not rawBullTrig
+        entPx := na
+        initSL := na
+        actSL := na
+    else if state == -1 and exitS and not bullTrig
         state := 0
-        entryPx := na
-        initStopS := na
-        activeStopS := na
+        entPx := na
+        initSS := na
+        actSS := na
 
-    if rawBullTrig and state != 1
+    if bullTrig and state != 1
         state := 1
-        entryPx := close
-        float structStopL = nz(loTight, close - 1.5 * atr14) - 0.1 * atr14
-        float pctStopL    = close * (1.0 - maxStopPct / 100.0)
-        initStopL := math.max(structStopL, pctStopL)
-        activeStopL := initStopL
-        initStopS := na
-        activeStopS := na
-    else if rawBearTrig and state != -1
+        trigOut := 1
+        entPx := close
+        float structL = math.min(nz(pivLo, recLo3), recLo3) - 0.35 * atr14
+        float floorL  = close - 1.2 * atr14
+        float capL    = close * (1.0 - stopCap / 100.0)
+        initSL := math.max(math.min(structL, floorL), capL)
+        actSL := initSL
+        initSS := na
+        actSS := na
+        armCnt := 0
+    else if bearTrig and state != -1
         state := -1
-        entryPx := close
-        float structStopS = nz(hiTight, close + 1.5 * atr14) + 0.1 * atr14
-        float pctStopS    = close * (1.0 + maxStopPct / 100.0)
-        initStopS := math.min(structStopS, pctStopS)
-        activeStopS := initStopS
-        initStopL := na
-        activeStopL := na
+        trigOut := -1
+        entPx := close
+        float structS = math.max(nz(pivHi, recHi3), recHi3) + 0.35 * atr14
+        float floorS  = close + 1.2 * atr14
+        float capS    = close * (1.0 + stopCap / 100.0)
+        initSS := math.min(math.max(structS, floorS), capS)
+        actSS := initSS
+        initSL := na
+        actSL := na
+        armCnt := 0
 
-    if state == 1 and prevState != 1
-        triggerNow := 1
-    else if state == -1 and prevState != -1
-        triggerNow := -1
-    else
-        triggerNow := 0
+int   vote      = state
+float stopLong  = state == 1 and not na(actSL) ? actSL : math.max(close - 1.5 * atr14, close * (1.0 - stopCap / 100.0))
+float stopShort = state == -1 and not na(actSS) ? actSS : math.min(close + 1.5 * atr14, close * (1.0 + stopCap / 100.0))
+float baseSc    = stage2Ok ? 35.0 : (stage4Ok ? -35.0 : 0.0)
+float armSc     = armCnt > 0 ? (stage2Ok ? 25.0 : (stage4Ok ? -25.0 : 0.0)) : 0.0
+float posSc     = vote == 1 ? 40.0 : (vote == -1 ? -40.0 : 0.0)
+float score     = math.max(-100.0, math.min(100.0, baseSc + armSc + posSc))
 
-// ── 5. Standardized Outputs (Consensus Contract) ────────────────────────────
-int   vote    = state
-int   trigger = barstate.isconfirmed ? triggerNow : 0
-
-float score = 0.0
-score += stage2Ok ? 35.0 : (stage4Ok ? -35.0 : 0.0)
-score += (stage2Ok and vcpReady) ? 25.0 : ((stage4Ok and vcpReady) ? -25.0 : 0.0)
-score += vote == 1 ? 40.0 : (vote == -1 ? -40.0 : 0.0)
-score := math.max(-100.0, math.min(100.0, score))
-
-float estStopL  = math.max(nz(loTight, close - 1.5 * atr14) - 0.1 * atr14, close * (1.0 - maxStopPct / 100.0))
-float estStopS  = math.min(nz(hiTight, close + 1.5 * atr14) + 0.1 * atr14, close * (1.0 + maxStopPct / 100.0))
-float stopLong  = vote == 1 and not na(activeStopL) ? activeStopL : estStopL
-float stopShort = vote == -1 and not na(activeStopS) ? activeStopS : estStopS
-
-// ── 6. Visual Plots ─────────────────────────────────────────────────────────
-plot(showMAs ? ma50 : na, "SMA 50", color = color.new(color.aqua, 20), linewidth = 1)
-plot(showMAs ? ma150 : na, "SMA 150", color = color.new(color.orange, 25), linewidth = 1)
-plot(showMAs ? ma200 : na, "SMA 200", color = color.new(color.yellow, 10), linewidth = 2)
-
-plot(showPivot and vcpReady and stage2Ok ? hiTight : na, "VCP Bull Pivot", color = color.lime, style = plot.style_circles, linewidth = 2)
-plot(showPivot and vcpReady and stage4Ok ? loTight : na, "VCP Bear Pivot", color = color.red, style = plot.style_circles, linewidth = 2)
-plot(showPivot and vote == 1 ? stopLong : na, "Active Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(showPivot and vote == -1 ? stopShort : na, "Active Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
-
-bgcolor(stage2Ok and vcpReady ? color.new(color.green, 88) : (stage4Ok and vcpReady ? color.new(color.red, 88) : na))
-plotshape(trigger == 1, "VCP Breakout Buy", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.small, text = "VCP-B")
-plotshape(trigger == -1, "VCP Breakdown Sell", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.small, text = "VCP-S")
-
-// ── 7. Status Table & Alerts ────────────────────────────────────────────────
-var table hud = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.gray)
-if showTable and barstate.islast
-    string vTxt = vote == 1 ? "看多 (+1)" : (vote == -1 ? "看空 (-1)" : "观望 (0)")
-    color  vCol = vote == 1 ? color.lime : (vote == -1 ? color.red : color.silver)
-    string stgT = stage2Ok ? "Stage 2" : (stage4Ok ? "Stage 4" : "非趋势模板")
-    float  refS = vote == -1 ? stopShort : stopLong
-    table.cell(hud, 0, 0, "Skill 2 | 米勒维尼 VCP", text_color = color.white, text_size = size.small)
-    table.cell(hud, 1, 0, stgT, text_color = stage2Ok ? color.lime : (stage4Ok ? color.red : color.gray), text_size = size.small)
-    table.cell(hud, 0, 1, "当前投票", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 1, vTxt, text_color = vCol, text_size = size.small)
-    table.cell(hud, 0, 2, "强度分 / VCP", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 2, str.tostring(score, "#.0") + (vcpReady ? " [紧缩]" : ""), text_color = vCol, text_size = size.small)
-    table.cell(hud, 0, 3, "末期振幅%", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 3, str.tostring(rTight, "#.2") + "%", text_color = color.aqua, text_size = size.small)
-    table.cell(hud, 0, 4, "参考止损位", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 4, str.tostring(refS, format.mintick), text_color = color.yellow, text_size = size.small)
-
-alertcondition(trigger == 1, "Minervini VCP Buy", "Skill 2 Minervini VCP BUY confirmed on {{ticker}} ({{interval}}) at {{close}}")
-alertcondition(trigger == -1, "Minervini VCP Sell", "Skill 2 Minervini VCP SELL confirmed on {{ticker}} ({{interval}}) at {{close}}")
+plot(showMAs ? maFast : na, "MA Fast", color = color.new(color.aqua, 20))
+plot(showMAs ? maMid : na, "MA Mid", color = color.new(color.orange, 20))
+plot(showMAs ? maSlow : na, "MA Slow", color = color.new(color.purple, 20), linewidth = 2)
+plot(vote == 1 ? stopLong : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(vote == -1 ? stopShort : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plotshape(trigOut == 1, "VCP Buy", shape.triangleup, location.belowbar, color.lime, size = size.small, text = "V2+")
+plotshape(trigOut == -1, "VCP Sell", shape.triangledown, location.abovebar, color.red, size = size.small, text = "V2-")
+bgcolor(vote == 1 ? color.new(color.green, 92) : (vote == -1 ? color.new(color.red, 92) : na))

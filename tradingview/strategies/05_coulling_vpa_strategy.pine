@@ -1,184 +1,144 @@
 //@version=6
 // ============================================================================
-// Skill 5: coulling_vpa_effort — 威科夫-库林量价投入产出分析 (Backtest Strategy)
-// Source: 《量价分析》(A Complete Guide to Volume Price Analysis), Ch 4, 5, 6, 7
-// Constraints: Strict No-Repainting (barstate.isconfirmed), Commission + Slippage included
+// Skill 5 (V2.0.0): coulling_vpa_effort — 威科夫-库林量价分析 [Strategy]
 // ============================================================================
-strategy("Skill 5 | Coulling VPA Strategy [No-Repaint]", shorttitle = "ST5 VPA", overlay = true,
-  initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
-  commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
-  pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("SK5 V2 Strategy: Coulling VPA & No-Supply Retention [No-Repaint]", shorttitle = "SK5-Strat V2", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpVpa      = "量价相对阈值设置"
-int    volLen      = input.int(20, "相对成交量基准均线周期", minval = 10, maxval = 50, group = grpVpa)
-int    atrLen      = input.int(14, "振幅基准 ATR 周期", minval = 5, maxval = 30, group = grpVpa)
-float  volHighM    = input.float(1.30, "放量阈值", minval = 1.05, maxval = 2.0, step = 0.05, group = grpVpa)
-float  volUltraM   = input.float(1.80, "极高放量阈值", minval = 1.40, maxval = 3.0, step = 0.10, group = grpVpa)
-float  volLowM     = input.float(0.80, "缩量陷阱阈值", minval = 0.40, maxval = 0.95, step = 0.05, group = grpVpa)
-float  wideSprM    = input.float(1.10, "宽幅 K 线阈值", minval = 0.80, maxval = 1.60, step = 0.05, group = grpVpa)
-float  narrowSprM  = input.float(0.70, "窄幅 K 线阈值", minval = 0.40, maxval = 0.90, step = 0.05, group = grpVpa)
+string grpCore  = "核心参数 (V2.0)"
+int    volLen   = input.int(20, "相对成交量均线周期", minval = 10, maxval = 50, group = grpCore)
+float  volHiM   = input.float(1.25, "放量倍数门槛", minval = 1.05, maxval = 2.0, step = 0.05, group = grpCore)
+float  volUltM  = input.float(1.80, "极高成交量倍数", minval = 1.40, maxval = 3.0, step = 0.05, group = grpCore)
+float  volTrapM = input.float(0.65, "极端无量陷阱上限", minval = 0.40, maxval = 0.85, step = 0.05, group = grpCore)
+float  vDecay   = input.float(0.88, "常规油轮衰减系数", minval = 0.70, maxval = 0.95, step = 0.01, group = grpCore)
+float  entThr   = input.float(25.0, "开票压力分门槛", minval = 15.0, maxval = 50.0, step = 2.5, group = grpCore)
+float  extThr   = input.float(10.0, "滞回退票压力分门槛", minval = 2.0, maxval = 25.0, step = 2.0, group = grpCore)
+string tradeDir = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpCore)
 
-string grpRisk     = "油轮惯性、方向与回测区间"
-int    trendCtxLen = input.int(10, "趋势定位短期均线周期", minval = 5, maxval = 30, group = grpRisk)
-float  vpaDecay    = input.float(0.75, "压力衰减系数", minval = 0.50, maxval = 0.90, step = 0.05, group = grpRisk)
-float  voteThresh  = input.float(25.0, "投票触发门槛", minval = 10.0, maxval = 60.0, step = 5.0, group = grpRisk)
-string tradeDir    = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpRisk)
-bool   useHardStop = input.bool(true, "启用盘中硬止损单 (strategy.exit)", group = grpRisk)
-bool   useDateFilt = input.bool(false, "启用回测时间段过滤", group = grpRisk)
-int    startTime   = input.time(timestamp("2020-01-01 00:00 +0000"), "开始日期", group = grpRisk)
-int    endTime     = input.time(timestamp("2030-01-01 00:00 +0000"), "结束日期", group = grpRisk)
-
-// ── 2. Unconditional Series Precomputation ──────────────────────────────────
 float eps      = 1e-10
+float atr14    = ta.atr(14)
 float volSma   = ta.sma(volume, volLen)
-float atr14    = ta.atr(atrLen)
-float trendMa  = ta.sma(close, trendCtxLen)
+float trendMa  = ta.sma(close, 10)
 bool  hasVol   = not na(volume) and not na(volSma) and volSma > eps
-float volRatio = hasVol ? (volume / volSma) : 1.0
+float volRatio = hasVol ? volume / volSma : 1.0
+bool  isHi     = hasVol and volRatio >= volHiM
+bool  isUlt    = hasVol and volRatio >= volUltM
+bool  isTrapV  = hasVol and volRatio < volTrapM
 
-bool isVolLow   = hasVol and volRatio < volLowM
-bool isVolHigh  = hasVol and volRatio >= volHighM
-bool isVolUltra = hasVol and volRatio >= volUltraM
+float bRng     = math.max(high - low, eps)
+float sprRat   = atr14 > eps ? bRng / atr14 : 1.0
+float bodyP    = math.abs(close - open) / bRng
+float upWk     = (high - math.max(open, close)) / bRng
+float dnWk     = (math.min(open, close) - low) / bRng
+float clsPos   = (close - low) / bRng
+float clv      = ((close - low) - (high - close)) / bRng
 
-float barRange   = math.max(high - low, eps)
-float barBody    = math.abs(close - open)
-float spreadRat  = atr14 > eps ? (barRange / atr14) : 1.0
-float bodyPct    = barBody / barRange
-float upperWickP = (high - math.max(open, close)) / barRange
-float lowerWickP = (math.min(open, close) - low) / barRange
-float closePos   = (close - low) / barRange
+bool inDn      = not na(trendMa[1]) and close[1] < trendMa[1] and close[1] < close[4]
+bool inUp      = not na(trendMa[1]) and close[1] > trendMa[1] and close[1] > close[4]
+bool pivHi5    = high[2] > high[4] and high[2] > high[3] and high[2] > high[1] and high[2] > high
+bool pivLo5    = low[2] < low[4] and low[2] < low[3] and low[2] < low[1] and low[2] < low
 
-bool inDowntrend = not na(trendMa[1]) and close[1] < trendMa[1] and close[1] < close[4]
-bool inUptrend   = not na(trendMa[1]) and close[1] > trendMa[1] and close[1] > close[4]
+var float ceilPx  = na
+var float floorPx = na
+var float press   = 0.0
+var int   state   = 0
+var float actSL   = na
+var float actSS   = na
 
-bool isoHigh = high[1] > high[2] and high[1] > high and low[1] > low[2] and low[1] > low
-bool isoLow  = low[1] < low[2] and low[1] < low and high[1] < high[2] and high[1] < high
-
-bool inWindow   = not useDateFilt or (time >= startTime and time <= endTime)
 bool allowLong  = tradeDir == "Both" or tradeDir == "Long Only"
 bool allowShort = tradeDir == "Both" or tradeDir == "Short Only"
 
-// ── 3. Confirmed-Bar Order Execution ────────────────────────────────────────
-var float rCeil       = na
-var float sFloor      = na
-var float vpaPressure = 0.0
-var int   state       = 0
-var float activeStopL = na
-var float activeStopS = na
-
 if barstate.isconfirmed
-    float prevCeil  = rCeil
-    float prevFloor = sFloor
+    float prevC = ceilPx
+    float prevF = floorPx
+    if pivHi5
+        ceilPx := high[2]
+    if pivLo5
+        floorPx := low[2]
 
-    if isoHigh
-        rCeil := high[1]
-    if isoLow
-        sFloor := low[1]
-
-    float impulse = 0.0
-    bool trapBull = false
-    bool trapBear = false
-
+    bool trapB = false
+    bool trapS = false
     if hasVol
-        bool validBullBar = close > open and spreadRat >= wideSprM and bodyPct >= 0.55 and closePos >= 0.70 and isVolHigh
-        bool validBearBar = close < open and spreadRat >= wideSprM and bodyPct >= 0.55 and closePos <= 0.30 and isVolHigh
-        if validBullBar
-            impulse += 45.0
-        if validBearBar
-            impulse -= 45.0
-
-        bool stoppingVol = inDowntrend and lowerWickP >= 0.45 and closePos >= 0.55 and isVolHigh
-        if stoppingVol
-            impulse += isVolUltra ? 65.0 : 50.0
-
-        bool shootStar  = upperWickP >= 0.45 and closePos <= 0.45
-        bool hangingMan = lowerWickP >= 0.50 and bodyPct <= 0.30
-        bool toppingVol = inUptrend and (shootStar or hangingMan) and isVolHigh
-        if toppingVol
-            impulse -= isVolUltra ? 65.0 : 50.0
-
-        bool narrowUltra = (spreadRat <= narrowSprM or bodyPct <= 0.25) and isVolUltra and not stoppingVol and not toppingVol
-        if narrowUltra
-            if inDowntrend
-                impulse += 35.0
-            else if inUptrend
-                impulse -= 35.0
-
-        trapBull := close > open and spreadRat >= wideSprM and bodyPct >= 0.55 and isVolLow
-        trapBear := close < open and spreadRat >= wideSprM and bodyPct >= 0.55 and isVolLow
-        if trapBull
-            impulse -= 25.0
-        if trapBear
-            impulse += 25.0
-
-        bool brokeUp = not na(prevCeil) and close > prevCeil and close[1] <= prevCeil
-        bool brokeDn = not na(prevFloor) and close < prevFloor and close[1] >= prevFloor
-        if brokeUp
-            if isVolHigh
-                impulse += 55.0
-            else if isVolLow
-                impulse -= 20.0
-                trapBull := true
-        if brokeDn
-            if isVolHigh
-                impulse -= 55.0
-            else if isVolLow
-                impulse += 20.0
-                trapBear := true
-
-        impulse := math.max(-100.0, math.min(100.0, impulse))
-        vpaPressure := math.max(-100.0, math.min(100.0, vpaDecay * vpaPressure + impulse))
+        float baseFlow = 10.0 * clv * math.min(volRatio, 2.0) * math.min(sprRat, 1.5)
+        float evImp    = 0.0
+        if close > open and sprRat >= 1.05 and bodyP >= 0.55 and clsPos >= 0.70 and isHi
+            evImp += 35.0
+        if close < open and sprRat >= 1.05 and bodyP >= 0.55 and clsPos <= 0.30 and isHi
+            evImp -= 35.0
+        bool stopV = inDn and dnWk >= 0.45 and clsPos >= 0.55 and isHi
+        if stopV
+            evImp += isUlt ? 60.0 : 45.0
+        bool topV  = inUp and upWk >= 0.45 and clsPos <= 0.45 and isHi
+        if topV
+            evImp -= isUlt ? 60.0 : 45.0
+        if (sprRat <= 0.70 or bodyP <= 0.25) and isUlt and not stopV and not topV
+            evImp += inDn ? 30.0 : (inUp ? -30.0 : 0.0)
+        trapB := close > open and sprRat >= 1.25 and bodyP >= 0.60 and isTrapV
+        trapS := close < open and sprRat >= 1.25 and bodyP >= 0.60 and isTrapV
+        if trapB
+            evImp -= 25.0
+        if trapS
+            evImp += 25.0
+        if not na(prevC) and close > prevC and close[1] <= prevC
+            if isHi
+                evImp += 45.0
+            else if isTrapV
+                evImp -= 20.0
+                trapB := true
+        if not na(prevF) and close < prevF and close[1] >= prevF
+            if isHi
+                evImp -= 45.0
+            else if isTrapV
+                evImp += 20.0
+                trapS := true
+        bool noSupply = state == 1 and volRatio < 0.85 and sprRat < 0.85 and close >= open - 0.5 * atr14
+        bool noDemand = state == -1 and volRatio < 0.85 and sprRat < 0.85 and close <= open + 0.5 * atr14
+        float effDec  = (noSupply or noDemand) ? 0.95 : vDecay
+        press := math.max(-100.0, math.min(100.0, effDec * press + math.max(-100.0, math.min(100.0, baseFlow + evImp))))
     else
-        vpaPressure := 0.0
+        press := 0.0
 
-    int prevState = state
     if not hasVol
         state := 0
-    else if vpaPressure >= voteThresh and not trapBull
-        state := 1
-    else if vpaPressure <= -voteThresh and not trapBear
-        state := -1
-    else
-        state := 0
+    else if state == 0
+        if press >= entThr and not trapB
+            state := 1
+        else if press <= -entThr and not trapS
+            state := -1
+    else if state == 1
+        if press <= -entThr and not trapS
+            state := -1
+        else if press < extThr or trapB
+            state := 0
+    else if state == -1
+        if press >= entThr and not trapB
+            state := 1
+        else if press > -extThr or trapS
+            state := 0
 
-    // Exit to neutral
-    if state == 0 and strategy.position_size > 0
-        strategy.close("Long", comment = "VPA-Fade-L")
-        activeStopL := na
-    if state == 0 and strategy.position_size < 0
-        strategy.close("Short", comment = "VPA-Fade-S")
-        activeStopS := na
+    if strategy.position_size > 0 and state != 1
+        strategy.close("VpaL", comment = "Exit-L")
+        actSL := na
+    else if strategy.position_size < 0 and state != -1
+        strategy.close("VpaS", comment = "Exit-S")
+        actSS := na
 
-    // Exit when opposite signal fires if reverse direction is disabled
-    if state == -1 and strategy.position_size > 0 and not allowShort
-        strategy.close("Long", comment = "VPA-BearExit")
-        activeStopL := na
-    if state == 1 and strategy.position_size < 0 and not allowLong
-        strategy.close("Short", comment = "VPA-BullExit")
-        activeStopS := na
+    if state == 1 and allowLong and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("VpaS", comment = "Rev-L")
+        strategy.entry("VpaL", strategy.long)
+        actSL := not na(floorPx) and floorPx < close ? math.min(math.max(floorPx - 0.35 * atr14, close - 2.2 * atr14), close - 1.4 * atr14) : (close - 1.6 * atr14)
+        actSS := na
+    else if state == -1 and allowShort and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("VpaL", comment = "Rev-S")
+        strategy.entry("VpaS", strategy.short)
+        actSS := not na(ceilPx) and ceilPx > close ? math.max(math.min(ceilPx + 0.35 * atr14, close + 2.2 * atr14), close + 1.4 * atr14) : (close + 1.6 * atr14)
+        actSL := na
 
-    if inWindow
-        if state == 1 and prevState != 1 and allowLong and strategy.position_size <= 0
-            if strategy.position_size < 0
-                strategy.close("Short", comment = "Rev-to-L")
-            strategy.entry("Long", strategy.long, comment = "VPA-L")
-            activeStopL := (not na(sFloor) and sFloor < close) ? math.max(sFloor - 0.25 * atr14, close - 2.0 * atr14) : (low - 1.5 * atr14)
-            activeStopS := na
-        else if state == -1 and prevState != -1 and allowShort and strategy.position_size >= 0
-            if strategy.position_size > 0
-                strategy.close("Long", comment = "Rev-to-S")
-            strategy.entry("Short", strategy.short, comment = "VPA-S")
-            activeStopS := (not na(rCeil) and rCeil > close) ? math.min(rCeil + 0.25 * atr14, close + 2.0 * atr14) : (high + 1.5 * atr14)
-            activeStopL := na
+if strategy.position_size > 0 and not na(actSL)
+    strategy.exit("SL-VpaL", from_entry = "VpaL", stop = actSL)
+if strategy.position_size < 0 and not na(actSS)
+    strategy.exit("SL-VpaS", from_entry = "VpaS", stop = actSS)
 
-if useHardStop and strategy.position_size > 0 and not na(activeStopL)
-    strategy.exit("SL-Long", from_entry = "Long", stop = activeStopL)
-if useHardStop and strategy.position_size < 0 and not na(activeStopS)
-    strategy.exit("SL-Short", from_entry = "Short", stop = activeStopS)
-
-// ── 4. Visual Reference ─────────────────────────────────────────────────────
-plot(rCeil, "Resistance Ceiling", color = color.new(color.red, 55), style = plot.style_stepline)
-plot(sFloor, "Support Floor", color = color.new(color.teal, 55), style = plot.style_stepline)
-plot(strategy.position_size > 0 ? activeStopL : na, "Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(strategy.position_size < 0 ? activeStopS : na, "Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size > 0 ? actSL : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size < 0 ? actSS : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)

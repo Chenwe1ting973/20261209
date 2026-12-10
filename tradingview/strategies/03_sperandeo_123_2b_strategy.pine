@@ -1,173 +1,167 @@
 //@version=6
 // ============================================================================
-// Skill 3: sperandeo_123_2b — 维克托 1-2-3 与 2B 趋势转折法则 (Backtest Strategy)
-// Source: 《专业投机原理（珍藏版）》(Trader Vic), 第7章《辨识趋势的改变》PDF p.82-98
-// Constraints: Strict No-Repainting (causal pivots + barstate.isconfirmed), Commission + Slippage
+// Skill 3 (V2.0.0): sperandeo_123_2b — 维克托波段结构与 1-2-3 / 2B [Strategy]
 // ============================================================================
-strategy("Skill 3 | Sperandeo 1-2-3 & 2B Strategy [No-Repaint]", shorttitle = "ST3 Sperandeo", overlay = true,
-  initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100,
-  commission_type = strategy.commission.percent, commission_value = 0.05, slippage = 2,
-  pyramiding = 0, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("SK3 V2 Strategy: Sperandeo Swing BOS & 123/2B [No-Repaint]", shorttitle = "SK3-Strat V2", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpCore     = "波段枢轴与 1-2-3 / 2B 设置"
-int    pivotLeft   = input.int(5, "波段枢轴左侧 K 线数", minval = 2, maxval = 15, group = grpCore)
-int    pivotRight  = input.int(3, "波段枢轴右侧确认棒数 (防重绘)", minval = 2, maxval = 10, group = grpCore)
-int    max2bBars   = input.int(5, "2B 假突破回收窗口 (K线数)", minval = 1, maxval = 12, group = grpCore)
-bool   enable123   = input.bool(true, "启用 1-2-3 结构反转法则", group = grpCore)
-bool   enable2b    = input.bool(true, "启用 2B 扫损反转法则", group = grpCore)
-bool   volConf2b   = input.bool(false, "2B 确认柱需高于 20 期均量", group = grpCore)
+string grpCore  = "核心参数 (V2.0)"
+int    pivL     = input.int(4, "波段枢轴左侧棒数", minval = 2, maxval = 12, group = grpCore)
+int    pivR     = input.int(2, "波段枢轴右侧确认棒数", minval = 2, maxval = 6, group = grpCore)
+float  minSwAtr = input.float(1.2, "显著波段最小振幅 (ATR14)", minval = 0.5, maxval = 2.5, step = 0.1, group = grpCore)
+int    max2b    = input.int(4, "2B 回收最大窗口", minval = 1, maxval = 10, group = grpCore)
+bool   en2b     = input.bool(true, "启用高质量 2B 假突破反转", group = grpCore)
+bool   enBos    = input.bool(true, "启用顺势结构延续 (BOS)", group = grpCore)
+float  stopPad  = input.float(0.60, "结构止损外扩缓冲 (ATR14)", minval = 0.25, maxval = 1.2, step = 0.05, group = grpCore)
+string tradeDir = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpCore)
 
-string grpRisk     = "风控、方向与回测区间"
-float  stopAtrPad  = input.float(0.25, "结构止损 ATR 缓冲倍数", minval = 0.0, maxval = 1.0, step = 0.05, group = grpRisk)
-string tradeDir    = input.string("Both", "交易方向", options = ["Both", "Long Only", "Short Only"], group = grpRisk)
-bool   useHardStop = input.bool(true, "启用盘中硬止损单 (strategy.exit)", group = grpRisk)
-bool   useDateFilt = input.bool(false, "启用回测时间段过滤", group = grpRisk)
-int    startTime   = input.time(timestamp("2020-01-01 00:00 +0000"), "开始日期", group = grpRisk)
-int    endTime     = input.time(timestamp("2030-01-01 00:00 +0000"), "结束日期", group = grpRisk)
-
-// ── 2. Unconditional Series Precomputation ──────────────────────────────────
-float phVal    = ta.pivothigh(high, pivotLeft, pivotRight)
-float plVal    = ta.pivotlow(low, pivotLeft, pivotRight)
+float eps      = 1e-10
 float atr14    = ta.atr(14)
-float volSma20 = ta.sma(volume, 20)
-bool  inWindow = not useDateFilt or (time >= startTime and time <= endTime)
+float phVal    = ta.pivothigh(high, pivL, pivR)
+float plVal    = ta.pivotlow(low, pivL, pivR)
+float barRng   = math.max(high - low, eps)
+float closePos = (close - low) / barRng
+float bodyPct  = math.abs(close - open) / barRng
+float upWick   = (high - math.max(open, close)) / barRng
+float dnWick   = (math.min(open, close) - low) / barRng
+
+var float ph1     = na
+var int   xh1     = na
+var float ph2     = na
+var int   xh2     = na
+var float pl1     = na
+var int   xl1     = na
+var float pl2     = na
+var int   xl2     = na
+var bool  loSwAct = false
+var int   loSwBar = na
+var float loSwPx  = na
+var bool  usedLo  = false
+var bool  hiSwAct = false
+var int   hiSwBar = na
+var float hiSwPx  = na
+var bool  usedHi  = false
+var float actSL   = na
+var float actSS   = na
 
 bool allowLong  = tradeDir == "Both" or tradeDir == "Long Only"
 bool allowShort = tradeDir == "Both" or tradeDir == "Short Only"
 
-// ── 3. Confirmed-Bar Causal Execution ───────────────────────────────────────
-var float ph1 = na
-var int   xh1 = na
-var float ph2 = na
-var int   xh2 = na
-var float pl1 = na
-var int   xl1 = na
-var float pl2 = na
-var int   xl2 = na
-
-var bool  loSweepActive = false
-var int   loSweepBar    = na
-var float loSweepPx     = na
-var bool  usedLow2b     = false
-
-var bool  hiSweepActive = false
-var int   hiSweepBar    = na
-var float hiSweepPx     = na
-var bool  usedHigh2b    = false
-
-var float activeStopL = na
-var float activeStopS = na
-
 if barstate.isconfirmed
     if not na(phVal)
-        ph2 := ph1
-        xh2 := xh1
-        ph1 := phVal
-        xh1 := bar_index - pivotRight
-        usedHigh2b := false
-        hiSweepActive := false
-        if strategy.position_size < 0 and not na(activeStopS)
-            float trailS = ph1 + stopAtrPad * atr14
-            if trailS < activeStopS and trailS > close
-                activeStopS := trailS
+        if na(pl1) or math.abs(phVal - pl1) >= minSwAtr * atr14
+            int newXh = bar_index - pivR
+            if not na(xh1) and (na(xl1) or xh1 > xl1)
+                if phVal > ph1
+                    ph1 := phVal
+                    xh1 := newXh
+                    usedHi := false
+                    hiSwAct := false
+            else
+                ph2 := ph1
+                xh2 := xh1
+                ph1 := phVal
+                xh1 := newXh
+                usedHi := false
+                hiSwAct := false
+            if strategy.position_size < 0 and not na(actSS)
+                float trS = ph1 + stopPad * atr14
+                if trS < actSS and trS >= close + 1.2 * atr14
+                    actSS := trS
 
     if not na(plVal)
-        pl2 := pl1
-        xl2 := xl1
-        pl1 := plVal
-        xl1 := bar_index - pivotRight
-        usedLow2b := false
-        loSweepActive := false
-        if strategy.position_size > 0 and not na(activeStopL)
-            float trailL = pl1 - stopAtrPad * atr14
-            if trailL > activeStopL and trailL < close
-                activeStopL := trailL
-
-    bool hasDnTL = not na(ph1) and not na(ph2) and ph1 < ph2 and xh1 > xh2
-    bool hasUpTL = not na(pl1) and not na(pl2) and pl1 > pl2 and xl1 > xl2
-    float dnTLNow = hasDnTL ? (ph1 + (ph1 - ph2) / (xh1 - xh2) * (bar_index - xh1)) : na
-    float upTLNow = hasUpTL ? (pl1 + (pl1 - pl2) / (xl1 - xl2) * (bar_index - xl1)) : na
-
-    bool bull123 = enable123 and hasDnTL and close > dnTLNow and not na(pl1) and not na(pl2) and pl1 > pl2 and xl1 > xl2 and close > ph1 and close[1] <= ph1
-    bool bear123 = enable123 and hasUpTL and close < upTLNow and not na(ph1) and not na(ph2) and ph1 < ph2 and xh1 > xh2 and close < pl1 and close[1] >= pl1
-
-    bool volOk  = not volConf2b or (not na(volSma20) and volume > volSma20)
-    bool bull2b = false
-    if enable2b and not na(pl1) and not usedLow2b
-        if not loSweepActive and low < pl1
-            loSweepActive := true
-            loSweepBar := bar_index
-            loSweepPx := low
-        else if loSweepActive
-            loSweepPx := math.min(loSweepPx, low)
-
-        if loSweepActive
-            if bar_index - loSweepBar <= max2bBars
-                if close > pl1 and close > open and volOk
-                    bull2b := true
-                    usedLow2b := true
-                    loSweepActive := false
+        if na(ph1) or math.abs(ph1 - plVal) >= minSwAtr * atr14
+            int newXl = bar_index - pivR
+            if not na(xl1) and (na(xh1) or xl1 > xh1)
+                if plVal < pl1
+                    pl1 := plVal
+                    xl1 := newXl
+                    usedLo := false
+                    loSwAct := false
             else
-                loSweepActive := false
+                pl2 := pl1
+                xl2 := xl1
+                pl1 := plVal
+                xl1 := newXl
+                usedLo := false
+                loSwAct := false
+            if strategy.position_size > 0 and not na(actSL)
+                float trL = pl1 - stopPad * atr14
+                if trL > actSL and trL <= close - 1.2 * atr14
+                    actSL := trL
+
+    bool  hasDn = not na(ph1) and not na(ph2) and ph1 < ph2 and xh1 > xh2
+    bool  hasUp = not na(pl1) and not na(pl2) and pl1 > pl2 and xl1 > xl2
+    float dnTL  = hasDn ? (ph1 + (ph1 - ph2) / (xh1 - xh2) * (bar_index - xh1)) : na
+    float upTL  = hasUp ? (pl1 + (pl1 - pl2) / (xl1 - xl2) * (bar_index - xl1)) : na
+
+    bool bull123 = hasDn and close > dnTL and hasUp and close > ph1 and close[1] <= ph1
+    bool bear123 = hasUp and close < upTL and hasDn and close < pl1 and close[1] >= pl1
+    bool bullBos = enBos and hasUp and not na(ph1) and close > ph1 and close[1] <= ph1 and close > open and closePos >= 0.55
+    bool bearBos = enBos and hasDn and not na(pl1) and close < pl1 and close[1] >= pl1 and close < open and closePos <= 0.45
+
+    bool bull2b = false
+    if en2b and not na(pl1) and not usedLo
+        if not loSwAct and low < pl1 - 0.15 * atr14
+            loSwAct := true
+            loSwBar := bar_index
+            loSwPx := low
+        else if loSwAct
+            loSwPx := math.min(loSwPx, low)
+        if loSwAct
+            if bar_index - loSwBar <= max2b
+                if close > pl1 and close > open and closePos >= 0.60 and (bodyPct >= 0.35 or dnWick >= 0.35)
+                    bull2b := true
+                    usedLo := true
+                    loSwAct := false
+            else
+                loSwAct := false
 
     bool bear2b = false
-    if enable2b and not na(ph1) and not usedHigh2b
-        if not hiSweepActive and high > ph1
-            hiSweepActive := true
-            hiSweepBar := bar_index
-            hiSweepPx := high
-        else if hiSweepActive
-            hiSweepPx := math.max(hiSweepPx, high)
-
-        if hiSweepActive
-            if bar_index - hiSweepBar <= max2bBars
-                if close < ph1 and close < open and volOk
+    if en2b and not na(ph1) and not usedHi
+        if not hiSwAct and high > ph1 + 0.15 * atr14
+            hiSwAct := true
+            hiSwBar := bar_index
+            hiSwPx := high
+        else if hiSwAct
+            hiSwPx := math.max(hiSwPx, high)
+        if hiSwAct
+            if bar_index - hiSwBar <= max2b
+                if close < ph1 and close < open and closePos <= 0.40 and (bodyPct >= 0.35 or upWick >= 0.35)
                     bear2b := true
-                    usedHigh2b := true
-                    hiSweepActive := false
+                    usedHi := true
+                    hiSwAct := false
             else
-                hiSweepActive := false
+                hiSwAct := false
 
-    bool bullTrig = bull123 or bull2b
-    bool bearTrig = bear123 or bear2b
+    bool bullTrig = bull123 or bullBos or bull2b
+    bool bearTrig = bear123 or bearBos or bear2b
 
-    // Structure invalidation exits on bar close
     if strategy.position_size > 0
-        bool structBreakL = (not na(activeStopL) and close < activeStopL) or (not na(pl1) and close < pl1 and bar_index > xl1 + pivotRight)
-        if structBreakL and not bearTrig
-            strategy.close("Long", comment = "StructExit-L")
-            activeStopL := na
+        if (not na(actSL) and close < actSL) or (not na(pl1) and close < pl1 - 0.25 * atr14 and bar_index > xl1 + pivR)
+            strategy.close("SpL", comment = "CHOCH-L")
+            actSL := na
+    else if strategy.position_size < 0
+        if (not na(actSS) and close > actSS) or (not na(ph1) and close > ph1 + 0.25 * atr14 and bar_index > xh1 + pivR)
+            strategy.close("SpS", comment = "CHOCH-S")
+            actSS := na
 
-    if strategy.position_size < 0
-        bool structBreakS = (not na(activeStopS) and close > activeStopS) or (not na(ph1) and close > ph1 and bar_index > xh1 + pivotRight)
-        if structBreakS and not bullTrig
-            strategy.close("Short", comment = "StructExit-S")
-            activeStopS := na
+    if bullTrig and allowLong and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("SpS", comment = "Rev-L")
+        strategy.entry("SpL", strategy.long)
+        actSL := math.min((bull2b and not na(loSwPx) ? loSwPx : nz(pl1, low)) - stopPad * atr14, close - 1.2 * atr14)
+        actSS := na
+    else if bearTrig and allowShort and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("SpL", comment = "Rev-S")
+        strategy.entry("SpS", strategy.short)
+        actSS := math.max((bear2b and not na(hiSwPx) ? hiSwPx : nz(ph1, high)) + stopPad * atr14, close + 1.2 * atr14)
+        actSL := na
 
-    if inWindow
-        if bullTrig and allowLong and strategy.position_size <= 0
-            if strategy.position_size < 0
-                strategy.close("Short", comment = "Rev-to-L")
-            strategy.entry("Long", strategy.long, comment = bull123 ? "123-L" : "2B-L")
-            float bStopL = bull2b and not na(loSweepPx) ? loSweepPx : nz(pl1, low)
-            activeStopL := bStopL - stopAtrPad * atr14
-            activeStopS := na
-        else if bearTrig and allowShort and strategy.position_size >= 0
-            if strategy.position_size > 0
-                strategy.close("Long", comment = "Rev-to-S")
-            strategy.entry("Short", strategy.short, comment = bear123 ? "123-S" : "2B-S")
-            float bStopS = bear2b and not na(hiSweepPx) ? hiSweepPx : nz(ph1, high)
-            activeStopS := bStopS + stopAtrPad * atr14
-            activeStopL := na
+if strategy.position_size > 0 and not na(actSL)
+    strategy.exit("SL-SpL", from_entry = "SpL", stop = actSL)
+if strategy.position_size < 0 and not na(actSS)
+    strategy.exit("SL-SpS", from_entry = "SpS", stop = actSS)
 
-if useHardStop and strategy.position_size > 0 and not na(activeStopL)
-    strategy.exit("SL-Long", from_entry = "Long", stop = activeStopL)
-if useHardStop and strategy.position_size < 0 and not na(activeStopS)
-    strategy.exit("SL-Short", from_entry = "Short", stop = activeStopS)
-
-// ── 4. Visual Reference ─────────────────────────────────────────────────────
-plot(ph1, "Swing High", color = color.new(color.red, 60), style = plot.style_stepline)
-plot(pl1, "Swing Low", color = color.new(color.teal, 60), style = plot.style_stepline)
-plot(strategy.position_size > 0 ? activeStopL : na, "Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(strategy.position_size < 0 ? activeStopS : na, "Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size > 0 ? actSL : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(strategy.position_size < 0 ? actSS : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)

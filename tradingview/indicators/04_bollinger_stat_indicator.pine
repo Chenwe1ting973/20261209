@@ -1,156 +1,102 @@
 //@version=6
 // ============================================================================
-// Skill 4: bollinger_stat_regime — 布林带统计区间与背离拦截体系 (Indicator)
-// Source: 《布林线（珍藏版）》Ch 8 (%b/BW), Ch 19 (Method 2), Ch 20 (Method 3), Ch 23 (15 Rules)
-// Constraints: Strict No-Repainting (barstate.isconfirmed), Orthogonal Momentum (RSI default)
-// Output Contract: vote {-1, 0, +1}, score [-100, +100], trigger {-1, 0, +1}, stopLong, stopShort
+// Skill 4 (V2.0.0): bollinger_stat_regime — 布林带统计与中轨回踩/背离 [Indicator]
+// Upgrades: Midband Pullback Buy/Sell + Strict Divergence (gap>=6 + bar break)
+//           + BandWidth Dead-Squeeze Gate + Hysteresis 0.38/0.62 + Safe >=1.5 ATR Stop
 // ============================================================================
-indicator("Skill 4 | Bollinger %b Stat Regime & Div [No-Repaint]", shorttitle = "SK4 Bollinger", overlay = true, max_labels_count = 500)
+indicator("SK4 V2: Bollinger %b Pullback & Strict Div [No-Repaint]", shorttitle = "SK4 BB V2", overlay = true)
 
-// ── 1. Inputs ───────────────────────────────────────────────────────────────
-string grpBB      = "布林带与独立动量设置"
-int    bbLen      = input.int(20, "布林中轨周期 (默认20)", minval = 10, maxval = 60, group = grpBB)
-float  bbMult     = input.float(2.0, "标准差倍数 (10->1.9, 20->2.0, 50->2.1)", minval = 1.5, maxval = 3.0, step = 0.1, group = grpBB)
-string oscType    = input.string("RSI", "独立确认指标 (默认RSI防量能重叠)", options = ["RSI", "MFI"], group = grpBB)
-int    oscLen     = input.int(10, "确认指标周期 (原文=布林周期一半)", minval = 5, maxval = 25, group = grpBB)
-float  oscBullCfg = input.float(60.0, "沿上轨强势确认阈值 (RSI60 / MFI75)", minval = 50.0, maxval = 85.0, group = grpBB)
-float  oscBearCfg = input.float(40.0, "沿下轨弱势确认阈值 (RSI40 / MFI25)", minval = 15.0, maxval = 50.0, group = grpBB)
-int    divLookbk  = input.int(15, "W底/M顶因果背离回溯窗口", minval = 6, maxval = 30, group = grpBB)
+string grpCore  = "核心参数 (V2.0)"
+int    bbLen    = input.int(20, "布林带周期", minval = 10, maxval = 50, group = grpCore)
+float  bbMult   = input.float(2.0, "标准差倍数", minval = 1.5, maxval = 3.0, step = 0.1, group = grpCore)
+string oscType  = input.string("RSI", "独立确认指标", options = ["RSI", "MFI"], group = grpCore)
+int    oscLen   = input.int(10, "确认指标半周期", minval = 5, maxval = 20, group = grpCore)
+int    divLb    = input.int(15, "W底/M顶背离回溯窗", minval = 8, maxval = 30, group = grpCore)
+float  divGap   = input.float(6.0, "严苛背离最小 RSI/MFI 差值", minval = 3.0, maxval = 15.0, step = 0.5, group = grpCore)
+bool   showBand = input.bool(true, "绘制布林带三轨", group = grpCore)
 
-string grpRisk    = "止损 (Parabolic SAR) 与视觉"
-float  sarStep    = input.float(0.02, "SAR 步长", minval = 0.005, maxval = 0.05, step = 0.005, group = grpRisk)
-float  sarMax     = input.float(0.20, "SAR 上限", minval = 0.10, maxval = 0.40, step = 0.05, group = grpRisk)
-bool   showBB     = input.bool(true, "显示布林通道", group = grpRisk)
-bool   showStop   = input.bool(true, "显示参考止损位", group = grpRisk)
-bool   showTable  = input.bool(true, "显示右上角状态卡片", group = grpRisk)
+float eps   = 1e-10
+float atr14 = ta.atr(14)
+float mb    = ta.sma(close, bbLen)
+float sd    = ta.stdev(close, bbLen)
+float ub    = mb + bbMult * sd
+float lb    = mb - bbMult * sd
+float pctB  = (ub - lb) > eps ? (close - lb) / (ub - lb) : 0.5
+float bw    = mb > eps ? (ub - lb) / mb : 0.0
+float bwLow = ta.lowest(bw, 50)
+float mbSlp = mb - mb[5]
 
-// ── 2. Unconditional Series Precomputation (Zero Future Data) ───────────────
-float eps    = 1e-10
-float mb     = ta.sma(close, bbLen)
-float stdev  = ta.stdev(close, bbLen)
-float ub     = mb + bbMult * stdev
-float lb     = mb - bbMult * stdev
-float bandW  = ub - lb
-float pctB   = bandW > eps ? (close - lb) / bandW : 0.5
-float bw     = mb > eps ? bandW / mb : 0.0
-float mbSlp  = mb - mb[3]
+float rsiV  = ta.rsi(close, oscLen)
+float mfiV  = ta.mfi(hlc3, oscLen)
+float osc   = oscType == "MFI" ? mfiV : rsiV
 
-float rsiVal = ta.rsi(close, oscLen)
-float mfiVal = ta.mfi(hlc3, oscLen)
-float oscVal = oscType == "MFI" ? mfiVal : rsiVal
+float minPB = ta.lowest(pctB, divLb)[2]
+float maxPB = ta.highest(pctB, divLb)[2]
+float minO  = ta.lowest(osc, divLb)[2]
+float maxO  = ta.highest(osc, divLb)[2]
+float lo6   = ta.lowest(low, 6)
+float hi6   = ta.highest(high, 6)
+float lo3P  = ta.lowest(low, 3)[1]
+float hi3P  = ta.highest(high, 3)[1]
 
-float minPctBPrev = ta.lowest(pctB, divLookbk)[2]
-float maxPctBPrev = ta.highest(pctB, divLookbk)[2]
-float minOscPrev  = ta.lowest(oscVal, divLookbk)[2]
-float maxOscPrev  = ta.highest(oscVal, divLookbk)[2]
+bool deadSq = not na(bwLow) and bw <= bwLow * 1.15 and pctB >= 0.35 and pctB <= 0.65
 
-float sarVal = ta.sar(sarStep, sarStep, sarMax)
-float atr14  = ta.atr(14)
-float lo6    = ta.lowest(low, 6)
-float hi6    = ta.highest(high, 6)
-float hi2Prv = ta.highest(high, 2)[1]
+bool wBot   = not na(minPB) and minPB < 0.0 and (pctB[1] < 0.25 or pctB < 0.30) and pctB > minPB + 0.12 and osc > minO + divGap and osc > osc[1] and close > open and close > high[1]
+bool mTop   = not na(maxPB) and maxPB > 1.0 and (pctB[1] >= 0.85 or pctB >= 0.80) and osc < maxO - divGap and osc < osc[1] and close < open and close < low[1]
 
-// ── 3. Dual-State Signal Logic (Confirmed Bar Close Only) ───────────────────
-bool wBottomRaw = not na(minPctBPrev) and (minPctBPrev < 0.0) and (pctB[1] < 0.20 or pctB < 0.25) and (pctB > minPctBPrev + 0.10) and (oscVal > oscVal[1]) and (oscVal > minOscPrev + 3.0) and (close > open)
+bool midPbL = mbSlp > 0 and lo3P <= mb + 0.3 * atr14 and close > lb and pctB >= 0.52 and pctB <= 0.88 and close > open and osc >= 48 and osc > osc[1] and not mTop
+bool midPbS = mbSlp < 0 and hi3P >= mb - 0.3 * atr14 and close < ub and pctB >= 0.12 and pctB <= 0.48 and close < open and osc <= 52 and osc < osc[1] and not wBot
 
-bool mTopDiv    = not na(maxPctBPrev) and (maxPctBPrev > 1.0) and (pctB >= 0.85 or pctB[1] >= 0.90) and (oscVal < maxOscPrev - 3.0) and (oscVal < oscVal[1]) and (close < hi2Prv)
-bool singleOB   = (pctB > 0.95) and (oscVal < 55.0) and (oscVal < oscVal[1])
-bool mTopRaw    = mTopDiv or singleOB
+bool hBull  = not mTop and not deadSq and pctB > 0.55 and mbSlp >= 0 and osc >= 52
+bool hBear  = not wBot and not deadSq and pctB < 0.45 and mbSlp <= 0 and osc <= 48
 
-bool healthyBull = not mTopRaw and (
-  (pctB > 0.55 and pctB < 0.95 and mbSlp >= 0 and oscVal >= 50.0) or
-  (pctB >= 0.95 and oscVal >= oscBullCfg and oscVal >= oscVal[1] - 2.0))
+var int state   = 0
+var int kind    = 0
+var int trigOut = 0
 
-bool healthyBear = not wBottomRaw and (
-  (pctB < 0.45 and pctB > 0.05 and mbSlp <= 0 and oscVal <= 50.0) or
-  (pctB <= 0.05 and oscVal <= oscBearCfg and oscVal <= oscVal[1] + 2.0))
-
-var int  state     = 0
-var int  sigKind   = 0 // 1 = Healthy Regime, 2 = W-Bottom / M-Top Divergence
-int triggerNow     = 0
-
+trigOut := 0
 if barstate.isconfirmed
-    int prevState = state
-
-    if mTopRaw
+    int prevS = state
+    if mTop
         state := -1
-        sigKind := 2
-    else if wBottomRaw
+        kind := 2
+    else if wBot
         state := 1
-        sigKind := 2
-    else if healthyBull
+        kind := 2
+    else if midPbL
         state := 1
-        sigKind := 1
-    else if healthyBear
+        kind := 3
+    else if midPbS
         state := -1
-        sigKind := 1
+        kind := 3
+    else if hBull
+        state := 1
+        kind := 1
+    else if hBear
+        state := -1
+        kind := 1
     else
-        // Mid-band noise zone / exit check
-        if state == 1 and (pctB < 0.45 or (sarVal > close and pctB < 0.50))
+        if state == 1 and pctB < 0.38
             state := 0
-            sigKind := 0
-        else if state == -1 and (pctB > 0.55 or (sarVal < close and pctB > 0.50))
+            kind := 0
+        else if state == -1 and pctB > 0.62
             state := 0
-            sigKind := 0
+            kind := 0
 
-    if state == 1 and prevState != 1
-        triggerNow := 1
-    else if state == -1 and prevState != -1
-        triggerNow := -1
-    else
-        triggerNow := 0
+    if (state == 1 and prevS != 1) or wBot or midPbL
+        trigOut := 1
+    else if (state == -1 and prevS != -1) or mTop or midPbS
+        trigOut := -1
 
-// ── 4. Standardized Outputs (Consensus Contract) ────────────────────────────
-int vote    = state
-int trigger = barstate.isconfirmed ? triggerNow : 0
+int   vote      = state
+float stopLong  = kind == 2 and vote == 1 ? math.min(lo6 - 0.5 * atr14, close - 1.5 * atr14) : math.min(math.max(mb - 1.0 * atr14, lb), close - 1.5 * atr14)
+float stopShort = kind == 2 and vote == -1 ? math.max(hi6 + 0.5 * atr14, close + 1.5 * atr14) : math.max(math.min(mb + 1.0 * atr14, ub), close + 1.5 * atr14)
 
-float rawScore = 60.0 * math.max(-1.2, math.min(1.2, 2.0 * (pctB - 0.5))) + 0.8 * (nz(oscVal, 50.0) - 50.0)
-float score    = math.max(-100.0, math.min(100.0, rawScore))
-if vote == 1 and sigKind == 2
-    score := 90.0
-else if vote == -1 and sigKind == 2
-    score := -90.0
-else if vote == 1
-    score := math.max(20.0, score)
-else if vote == -1
-    score := math.min(-20.0, score)
-
-float sarLongRef  = sarVal < close ? sarVal : lb
-float sarShortRef = sarVal > close ? sarVal : ub
-float stopLong    = sigKind == 2 and vote == 1 ? math.max(lo6 - 0.2 * atr14, sarLongRef) : math.max(mb - 0.5 * atr14, sarLongRef)
-float stopShort   = sigKind == 2 and vote == -1 ? math.min(hi6 + 0.2 * atr14, sarShortRef) : math.min(mb + 0.5 * atr14, sarShortRef)
-
-// ── 5. Visual Plots ─────────────────────────────────────────────────────────
-pU = plot(showBB ? ub : na, "BB Upper", color = color.new(color.blue, 35))
-pM = plot(showBB ? mb : na, "BB Middle", color = color.new(color.orange, 35))
-pL = plot(showBB ? lb : na, "BB Lower", color = color.new(color.blue, 35))
-fill(pU, pL, color = color.new(color.blue, 93))
-
-plot(showStop and vote == 1 ? stopLong : na, "Active Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(showStop and vote == -1 ? stopShort : na, "Active Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
-
-plotshape(trigger == 1 and sigKind == 2, "W-Bottom Buy", style = shape.triangleup, location = location.belowbar, color = color.aqua, size = size.small, text = "W-BOT")
-plotshape(trigger == 1 and sigKind == 1, "BB Healthy Bull", style = shape.triangleup, location = location.belowbar, color = color.lime, size = size.tiny, text = "BB+")
-plotshape(trigger == -1 and sigKind == 2, "M-Top Intercept", style = shape.triangledown, location = location.abovebar, color = color.fuchsia, size = size.small, text = "M-TOP")
-plotshape(trigger == -1 and sigKind == 1, "BB Healthy Bear", style = shape.triangledown, location = location.abovebar, color = color.red, size = size.tiny, text = "BB-")
-
-// ── 6. Status Table & Alerts ────────────────────────────────────────────────
-var table hud = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 20), border_width = 1, border_color = color.gray)
-if showTable and barstate.islast
-    string vTxt = vote == 1 ? "看多 (+1)" : (vote == -1 ? "看空 (-1)" : "观望 (0)")
-    color  vCol = vote == 1 ? color.lime : (vote == -1 ? color.red : color.silver)
-    string modeT = sigKind == 2 ? (vote == 1 ? "W底背离" : "M顶拦截") : (vote != 0 ? "统计健康区" : "中轨噪声区")
-    float  refS = vote == -1 ? stopShort : stopLong
-    table.cell(hud, 0, 0, "Skill 4 | 布林统计双态", text_color = color.white, text_size = size.small)
-    table.cell(hud, 1, 0, modeT, text_color = color.aqua, text_size = size.small)
-    table.cell(hud, 0, 1, "当前投票", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 1, vTxt, text_color = vCol, text_size = size.small)
-    table.cell(hud, 0, 2, "%b / " + oscType + "(" + str.tostring(oscLen) + ")", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 2, str.tostring(pctB, "#.2") + " / " + str.tostring(oscVal, "#.1"), text_color = vCol, text_size = size.small)
-    table.cell(hud, 0, 3, "强度分 / BW", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 3, str.tostring(score, "#.0") + " / " + str.tostring(bw * 100.0, "#.1") + "%", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 0, 4, "参考止损位", text_color = color.silver, text_size = size.small)
-    table.cell(hud, 1, 4, str.tostring(refS, format.mintick), text_color = color.yellow, text_size = size.small)
-
-alertcondition(trigger == 1, "Bollinger Bullish Confirmed", "Skill 4 Bollinger BUY confirmed on {{ticker}} ({{interval}}) at {{close}}")
-alertcondition(trigger == -1, "Bollinger Bearish Confirmed", "Skill 4 Bollinger SELL/INTERCEPT confirmed on {{ticker}} ({{interval}}) at {{close}}")
+plot(showBand ? ub : na, "BB Upper", color = color.new(color.blue, 45))
+plot(showBand ? mb : na, "BB Basis", color = color.new(color.orange, 20), linewidth = 2)
+plot(showBand ? lb : na, "BB Lower", color = color.new(color.blue, 45))
+plot(vote == 1 ? stopLong : na, "Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(vote == -1 ? stopShort : na, "Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plotshape(trigOut == 1, "BB Buy", shape.triangleup, location.belowbar, color.lime, size = size.small, text = "B2+")
+plotshape(trigOut == -1, "BB Sell", shape.triangledown, location.abovebar, color.red, size = size.small, text = "B2-")
+bgcolor(vote == 1 ? color.new(color.blue, 93) : (vote == -1 ? color.new(color.red, 93) : na))

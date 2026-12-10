@@ -1,189 +1,223 @@
 //@version=6
 // ============================================================================
-// Master Consensus Indicator — 五流派多数表决共识总控指标 (Stage 4)
-// Aggregates 5 Orthogonal Skills:
-//   1. turtle_donchian_trend  (《海龟交易法则》)
-//   2. minervini_vcp_sepa     (《股票魔法师》)
-//   3. sperandeo_123_2b       (《专业投机原理》)
-//   4. bollinger_stat_regime  (《布林线》)
-//   5. coulling_vpa_effort    (《量价分析》)
-// Hard Constraints: Strict No-Repainting (barstate.isconfirmed + lookahead_off)
+// Master Consensus Indicator V2.5 — 六流派实时多数共识总控指标
+// Integrates 6 Orthogonal V2 Skills:
+//   1. turtle_donchian_trend         (海龟唐奇安 V2: 55中轨过滤 + 吊灯止损)
+//   2. minervini_vcp_sepa            (米勒维尼 V2: 日内自适应 + 6棒蓄势 + EMA21回踩)
+//   3. sperandeo_123_2b              (维克托 V2: ATR显著枢轴 + BOS + 严苛2B)
+//   4. bollinger_stat_regime         (布林统计 V2: 中轨回踩 + 严苛背离 + 死水过滤)
+//   5. coulling_vpa_effort           (威科夫VPA V2: 连续流 + 无抛压锁票 + 5柱支点)
+//   6. structure_box_trendline_stall (实时趋势线 · 动态箱体 · 破位 · 放量滞涨/止跌)
+// Dual-Track Real-Time Architecture:
+//   - HUD Table, Trendlines, Consolidation Boxes & Intrabar Preview refresh EVERY TICK!
+//   - Formal Consensus Signals & JSON alert() strictly confirmed on bar close (No-Repaint).
 // ============================================================================
-indicator("Master Consensus Engine | 五流派多数共识总控 [No-Repaint]", shorttitle = "Master Consensus", overlay = true, max_labels_count = 500)
+indicator("Master Consensus V2.5 | 六流派实时趋势线·箱体·共识引擎", shorttitle = "Master V2.5", overlay = true, max_boxes_count = 60, max_lines_count = 60, max_labels_count = 200)
 
-// ── 1. Consensus Control Inputs ─────────────────────────────────────────────
-string grpMaster  = "一、共识表决与冷却总控"
+// ── 1. Master Control Inputs ────────────────────────────────────────────────
+string grpMaster  = "一、共识表决与风控总控 (V2.5)"
 string voteMode   = input.string("Count (赞成票数)", "共识判定模式", options = ["Count (赞成票数)", "Weighted (加权票数)"], group = grpMaster)
-int    minVotes   = input.int(3, "最少赞成票数 (Count 模式)", minval = 1, maxval = 5, group = grpMaster)
-float  minWeight  = input.float(3.0, "最少加权票数 (Weighted 模式)", minval = 0.5, maxval = 15.0, step = 0.25, group = grpMaster)
-int    exitVotes  = input.int(1, "共识退出阈值 (同向票降至 <= N 退出)", minval = 0, maxval = 4, group = grpMaster)
-int    cooldown   = input.int(5, "同向信号冷却 K 线数 (防重复弹窗)", minval = 0, maxval = 100, group = grpMaster)
-string dirFilter  = input.string("Both", "信号展示方向", options = ["Both", "Long Only", "Short Only"], group = grpMaster)
-string stopMode   = input.string("Conservative (最紧结构)", "共识参考止损合成方式", options = ["Conservative (最紧结构)", "Average (均值均衡)", "ATR Fallback (2x ATR)"], group = grpMaster)
+int    minVotes   = input.int(3, "最少赞成票数 (6流派建议 3 或 4)", minval = 1, maxval = 6, group = grpMaster)
+float  minWeight  = input.float(3.0, "最少加权票数 (Weighted 模式)", minval = 0.5, maxval = 18.0, step = 0.25, group = grpMaster)
+int    cooldown   = input.int(5, "同向信号冷却 K 线数", minval = 0, maxval = 100, group = grpMaster)
+string dirFilter  = input.string("Auto Regime (EMA200顺势)", "方向与大趋势过滤", options = ["Auto Regime (EMA200顺势)", "Long Only", "Both", "Short Only"], group = grpMaster)
+bool   vetoStall  = input.bool(true, "高位放量滞涨一票拦截做多", group = grpMaster)
+string stopMode   = input.string("Average (均值均衡)", "共识参考止损合成方式", options = ["Average (均值均衡)", "Conservative (最紧结构)", "ATR Fallback (2x ATR)"], group = grpMaster)
+float  minStopAtr = input.float(1.4, "初始止损最小呼吸空间 (ATR14)", minval = 0.8, maxval = 3.0, step = 0.1, group = grpMaster)
 
-string grpWeights = "二、五流派开关与权重"
-bool   en1 = input.bool(true, "启用 1. 海龟唐奇安", inline = "s1", group = grpWeights)
+string grpWeights = "二、六流派开关与权重"
+bool   en1 = input.bool(true, "1. 海龟唐奇安 V2", inline = "s1", group = grpWeights)
 float  w1  = input.float(1.0, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s1", group = grpWeights)
-bool   en2 = input.bool(true, "启用 2. 米勒维尼 VCP", inline = "s2", group = grpWeights)
+bool   en2 = input.bool(true, "2. 米勒维尼 VCP V2", inline = "s2", group = grpWeights)
 float  w2  = input.float(1.0, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s2", group = grpWeights)
-bool   en3 = input.bool(true, "启用 3. 维克托 123/2B", inline = "s3", group = grpWeights)
+bool   en3 = input.bool(true, "3. 维克托结构 BOS/2B", inline = "s3", group = grpWeights)
 float  w3  = input.float(1.0, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s3", group = grpWeights)
-bool   en4 = input.bool(true, "启用 4. 布林统计双态", inline = "s4", group = grpWeights)
+bool   en4 = input.bool(true, "4. 布林回踩/背离 V2", inline = "s4", group = grpWeights)
 float  w4  = input.float(1.0, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s4", group = grpWeights)
-bool   en5 = input.bool(true, "启用 5. 威科夫 VPA", inline = "s5", group = grpWeights)
+bool   en5 = input.bool(true, "5. 威科夫 VPA V2", inline = "s5", group = grpWeights)
 float  w5  = input.float(1.0, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s5", group = grpWeights)
+bool   en6 = input.bool(true, "6. 趋势线·箱体·破位·滞涨", inline = "s6", group = grpWeights)
+float  w6  = input.float(1.25, "权重", minval = 0.0, maxval = 3.0, step = 0.25, inline = "s6", group = grpWeights)
 
-string grpSub     = "三、各子流派关键参数微调"
-string tSysMode   = input.string("S1_20_10", "[SK1] 海龟系统", options = ["S1_20_10", "S2_55_20"], group = grpSub)
-bool   tUseS1Filt = input.bool(true, "[SK1] 启用 S1 上次盈利跳过过滤", group = grpSub)
-bool   mAutoTf    = input.bool(true, "[SK2] VCP 日内周期自动缩放阈值 (5m/1h)", group = grpSub)
+string grpSub     = "三、实时结构与子流派核心参数"
+bool   mAutoTf    = input.bool(true, "[SK2] 日内自动映射 EMA21/SMA50/SMA150", group = grpSub)
 bool   mUseHtfDay = input.bool(false, "[SK2] 叠加日线 Stage2/4 过滤 (lookahead_off)", group = grpSub)
-int    sPivL      = input.int(5, "[SK3] 维克托枢轴左侧棒数", minval = 2, maxval = 15, group = grpSub)
-int    sPivR      = input.int(3, "[SK3] 维克托枢轴右侧确认棒数", minval = 2, maxval = 10, group = grpSub)
-int    sMax2b     = input.int(5, "[SK3] 2B 回收窗口", minval = 1, maxval = 12, group = grpSub)
-string bOscType   = input.string("RSI", "[SK4] 布林独立确认指标", options = ["RSI", "MFI"], group = grpSub)
-float  vVolHighM  = input.float(1.30, "[SK5] VPA 放量倍数", minval = 1.05, maxval = 2.0, step = 0.05, group = grpSub)
-float  vDecay     = input.float(0.75, "[SK5] VPA 油轮衰减系数", minval = 0.50, maxval = 0.90, step = 0.05, group = grpSub)
+int    boxMinB    = input.int(6, "[SK6] 箱体最少盘整 K 线数", minval = 4, maxval = 20, group = grpSub)
+float  boxMaxAtr  = input.float(3.2, "[SK6] 箱体最大高度 (ATR14)", minval = 1.5, maxval = 6.0, step = 0.2, group = grpSub)
+float  stallVolM  = input.float(1.50, "[SK6] 放量滞涨/止跌量能倍数", minval = 1.15, maxval = 2.5, step = 0.05, group = grpSub)
+string bOscType   = input.string("RSI", "[SK4] 布林独立指标", options = ["RSI", "MFI"], group = grpSub)
+float  vDecay     = input.float(0.88, "[SK5] VPA 常规衰减系数", minval = 0.75, maxval = 0.95, step = 0.01, group = grpSub)
 
-string grpVis     = "四、图表显示与实盘警报设置"
-bool   showTable  = input.bool(true, "显示右上角五流派共识看板", group = grpVis)
+string grpVis     = "四、实时图形、看板与警报"
+bool   showTL     = input.bool(true, "绘制实时自动趋势线 (绿支撑 / 红阻力)", group = grpVis)
+bool   showBox    = input.bool(true, "绘制实时盘整箱体图", group = grpVis)
+bool   showEvLbl  = input.bool(true, "标注突破 / 破位 / 放量滞涨 / 放量止跌", group = grpVis)
+bool   showLiveW  = input.bool(true, "显示当前柱实时盘中预警 (Live Preview)", group = grpVis)
+bool   showTable  = input.bool(true, "显示右上角实时六流派 HUD 看板", group = grpVis)
 bool   showStop   = input.bool(true, "显示共识参考止损线", group = grpVis)
-bool   showBg     = input.bool(true, "显示共识多空背景带", group = grpVis)
-bool   enJsonAlrt = input.bool(true, "启用动态 JSON 实盘警报 alert()", group = grpVis)
-string alrtSecret = input.string("", "Webhook 校验密钥 (可选，留空不校验)", group = grpVis)
+bool   showEma200 = input.bool(true, "显示 EMA200 大趋势分水岭", group = grpVis)
+bool   enJsonAlrt = input.bool(true, "启用收盘确认动态 JSON 警报 alert()", group = grpVis)
+bool   enLiveAlrt = input.bool(false, "额外开启盘中实时破位/滞涨抢跑警报", group = grpVis)
+string alrtSecret = input.string("", "Webhook 校验密钥 (可选)", group = grpVis)
 
-// ── 2. Shared Unconditional Precomputations (Zero Future Data) ──────────────
-float eps   = 1e-10
-float atr14 = ta.atr(14)
-float atr20 = ta.atr(20)
-float atr5  = ta.atr(5)
+// ── 2. Unconditional Precomputations ────────────────────────────────────────
+float eps    = 1e-10
+float atr5   = ta.atr(5)
+float atr14  = ta.atr(14)
+float atr20  = ta.atr(20)
+float ema20  = ta.ema(close, 20)
+float ema21  = ta.ema(close, 21)
+float ema200 = ta.ema(close, 200)
+float sma50  = ta.sma(close, 50)
+float sma150 = ta.sma(close, 150)
+float sma200 = ta.sma(close, 200)
 
-// --- SK1: Turtle Donchian precomputation ---
-int   tEntLen  = tSysMode == "S1_20_10" ? 20 : 55
-int   tExtLen  = tSysMode == "S1_20_10" ? 10 : 20
-float tUEntry  = ta.highest(high, tEntLen)[1]
-float tDEntry  = ta.lowest(low, tEntLen)[1]
-float tUExit   = ta.highest(high, tExtLen)[1]
-float tDExit   = ta.lowest(low, tExtLen)[1]
-float tUFs     = ta.highest(high, 55)[1]
-float tDFs     = ta.lowest(low, 55)[1]
-bool  tRawLong  = not na(tUEntry) and close > tUEntry
-bool  tRawShort = not na(tDEntry) and close < tDEntry
-bool  tFsLong   = not na(tUFs) and close > tUFs
-bool  tFsShort  = not na(tDFs) and close < tDFs
+float bRng   = math.max(high - low, eps)
+float clsPos = (close - low) / bRng
+float bodyP  = math.abs(close - open) / bRng
+float upWk   = (high - math.max(open, close)) / bRng
+float dnWk   = (math.min(open, close) - low) / bRng
+float clv    = ((close - low) - (high - close)) / bRng
+float sprRat = atr14 > eps ? bRng / atr14 : 1.0
 
-// --- SK2: Minervini Stage 2/4 + VCP precomputation ---
-f_m_stage(float _minLow, float _maxHigh) =>
-    float _ma50  = ta.sma(close, 50)
-    float _ma150 = ta.sma(close, 150)
-    float _ma200 = ta.sma(close, 200)
-    float _hi    = ta.highest(high, 252)
-    float _lo    = ta.lowest(low, 252)
-    float _rng   = math.max(_hi - _lo, 1e-10)
-    float _rs    = (close - _lo) / _rng
-    bool _s2 = not na(_ma200) and not na(_ma200[20]) and close > _ma50 and _ma50 > _ma150 and _ma150 > _ma200 and _ma200 > _ma200[20] and close >= _lo * (1.0 + _minLow / 100.0) and close >= _hi * (1.0 - _maxHigh / 100.0) and _rs >= 0.70
-    bool _s4 = not na(_ma200) and not na(_ma200[20]) and close < _ma50 and _ma50 < _ma150 and _ma150 < _ma200 and _ma200 < _ma200[20] and close <= _lo * (1.0 + _maxHigh / 100.0) and _rs <= 0.30
-    _s2 ? 1 : (_s4 ? -1 : 0)
+// Auto Regime (EMA200 trend filter)
+bool regBull = na(ema200) or na(ema200[5]) ? true : (close > ema200 and ema200 >= ema200[5] * 0.999)
+bool regBear = na(ema200) or na(ema200[5]) ? true : (close < ema200 and ema200 <= ema200[5] * 1.001)
 
-bool  isShortIntraday = timeframe.isintraday and timeframe.multiplier <= 15
-float mMinLow   = mAutoTf and timeframe.isintraday ? (isShortIntraday ? 4.0 : 10.0) : 30.0
-float mMaxHigh  = mAutoTf and timeframe.isintraday ? 12.0 : 25.0
-float mTightMax = mAutoTf and timeframe.isintraday ? (isShortIntraday ? 2.5 : 4.5) : 8.0
-float mStopPct  = mAutoTf and timeframe.isintraday ? (isShortIntraday ? 2.5 : 4.5) : 8.0
+// SK1 Turtle V2
+float tUEntry = ta.highest(high, 20)[1]
+float tDEntry = ta.lowest(low, 20)[1]
+float tUExit  = ta.highest(high, 10)[1]
+float tDExit  = ta.lowest(low, 10)[1]
+float tUReg   = ta.highest(high, 55)[1]
+float tDReg   = ta.lowest(low, 55)[1]
+float tMReg   = (tUReg + tDReg) * 0.5
+float tMReg5  = tMReg[5]
+bool  tChanOk = not na(tUEntry) and not na(tDEntry) and (tUEntry - tDEntry) >= 1.5 * atr20
+bool  tBullT  = tChanOk and close > tUEntry and clsPos >= 0.55 and (close - tUEntry) / math.max(atr20, eps) <= 2.5 and not na(tMReg) and not na(tMReg5) and close > tMReg and tMReg >= tMReg5
+bool  tBearT  = tChanOk and close < tDEntry and clsPos <= 0.45 and (tDEntry - close) / math.max(atr20, eps) <= 2.5 and not na(tMReg) and not na(tMReg5) and close < tMReg and tMReg <= tMReg5
 
-float mMa20   = ta.sma(close, 20)
-float mMa50   = ta.sma(close, 50)
-float mVol5   = ta.sma(volume, 5)
-float mVol50  = ta.sma(volume, 50)
-int   mLocReg = f_m_stage(mMinLow, mMaxHigh)
-int   mHtfReg = request.security(syminfo.tickerid, "D", f_m_stage(30.0, 25.0)[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
-bool  mS2Ok   = mLocReg == 1 and (not mUseHtfDay or nz(mHtfReg, 0) == 1)
-bool  mS4Ok   = mLocReg == -1 and (not mUseHtfDay or nz(mHtfReg, 0) == -1)
+// SK2 Minervini V2
+bool  isIntra  = mAutoTf and timeframe.isintraday
+bool  isShInt  = isIntra and timeframe.multiplier <= 15
+float mStopCap = isIntra ? (isShInt ? 2.5 : 3.5) : 6.0
+float mFast    = isIntra ? ema21 : sma50
+float mMid     = isIntra ? sma50 : sma150
+float mSlow    = isIntra ? sma150 : sma200
+float mSlowPr  = isIntra ? sma150[15] : sma200[20]
+float mHiW     = isIntra ? ta.highest(high, 120) : ta.highest(high, 252)
+float mLoW     = isIntra ? ta.lowest(low, 120) : ta.lowest(low, 252)
+float mRsPos   = (close - mLoW) / math.max(mHiW - mLoW, eps)
 
-float mHiE = ta.highest(high, 30)[1]
-float mLoE = ta.lowest(low, 30)[1]
-float mHiM = ta.highest(high, 15)[1]
-float mLoM = ta.lowest(low, 15)[1]
-float mHiT = ta.highest(high, 6)[1]
-float mLoT = ta.lowest(low, 6)[1]
-float mRE  = not na(mHiE) and mHiE > 0 ? (mHiE - mLoE) / mHiE * 100.0 : 100.0
-float mRM  = not na(mHiM) and mHiM > 0 ? (mHiM - mLoM) / mHiM * 100.0 : 100.0
-float mRT  = not na(mHiT) and mHiT > 0 ? (mHiT - mLoT) / mHiT * 100.0 : 100.0
-bool  mAtrSq = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
-bool  mVolDr = not na(mVol50[1]) and mVol50[1] > 0 and (mVol5[1] / mVol50[1] < 0.90)
-bool  mVcpOk = (mRT < mRM) and (mRM <= mRE) and (mRT <= mTightMax) and (mRE <= 50.0) and (mAtrSq or mVolDr)
-bool  mBullT = mS2Ok and mVcpOk and not na(mHiT) and close > mHiT and close > open
-bool  mBearT = mS4Ok and mVcpOk and not na(mLoT) and close < mLoT and close < open
+f_day_stage() =>
+    float d50  = ta.sma(close, 50)
+    float d150 = ta.sma(close, 150)
+    float d200 = ta.sma(close, 200)
+    float dHi  = ta.highest(high, 252)
+    float dLo  = ta.lowest(low, 252)
+    float dRs  = (close - dLo) / math.max(dHi - dLo, 1e-10)
+    bool d2 = not na(d200) and not na(d200[20]) and close > d50 and d50 > d150 and d150 > d200 and d200 > d200[20] and dRs >= 0.65
+    bool d4 = not na(d200) and not na(d200[20]) and close < d50 and d50 < d150 and d150 < d200 and d200 < d200[20] and dRs <= 0.35
+    d2 ? 1 : (d4 ? -1 : 0)
 
-// --- SK3: Sperandeo 1-2-3 & 2B precomputation ---
-float sPhVal = ta.pivothigh(high, sPivL, sPivR)
-float sPlVal = ta.pivotlow(low, sPivL, sPivR)
+int   mHtfDay  = request.security(syminfo.tickerid, "D", f_day_stage()[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+bool  mS2Ok    = not na(mSlow) and not na(mSlowPr) and close > mFast and mFast > mMid and mMid > mSlow and mSlow > mSlowPr and mRsPos >= 0.65 and (not mUseHtfDay or nz(mHtfDay, 0) == 1)
+bool  mS4Ok    = not na(mSlow) and not na(mSlowPr) and close < mFast and mFast < mMid and mMid < mSlow and mSlow < mSlowPr and mRsPos <= 0.35 and (not mUseHtfDay or nz(mHtfDay, 0) == -1)
+float mHiT     = ta.highest(high, 6)[1]
+float mLoT     = ta.lowest(low, 6)[1]
+float mHiB     = ta.highest(high, 24)[1]
+float mLoB     = ta.lowest(low, 24)[1]
+float mRT      = not na(mHiT) and mHiT > 0 ? (mHiT - mLoT) / mHiT : 1.0
+float mRB      = not na(mHiB) and mHiB > 0 ? (mHiB - mLoB) / mHiB : 1.0
+float mVol5    = ta.sma(volume, 5)
+float mVol30   = ta.sma(volume, 30)
+bool  mAtrSq   = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.85)
+bool  mAtrDp   = not na(atr20[1]) and atr20[1] > 0 and (atr5[1] / atr20[1] < 0.78)
+bool  mVolDr   = not na(mVol30[1]) and mVol30[1] > 0 and (mVol5[1] / mVol30[1] < 0.95)
+bool  mVcpNow  = ((mRT < 0.72 * mRB and mRB <= 0.45) or mAtrSq) and (mVolDr or mAtrDp)
+float mRecLo3  = ta.lowest(low, 3)
+float mRecHi3  = ta.highest(high, 3)
+float mRecLo3P = ta.lowest(low, 3)[1]
+float mRecHi3P = ta.highest(high, 3)[1]
 
-// --- SK4: Bollinger %b Dual-State precomputation ---
-float bMb     = ta.sma(close, 20)
-float bStd    = ta.stdev(close, 20)
-float bUb     = bMb + 2.0 * bStd
-float bLb     = bMb - 2.0 * bStd
-float bBW     = bUb - bLb
-float bPctB   = bBW > eps ? (close - bLb) / bBW : 0.5
-float bMbSlp  = bMb - bMb[3]
-float bRsi    = ta.rsi(close, 10)
-float bMfi    = ta.mfi(hlc3, 10)
-float bOsc    = bOscType == "MFI" ? bMfi : bRsi
-float bMinPB  = ta.lowest(bPctB, 15)[2]
-float bMaxPB  = ta.highest(bPctB, 15)[2]
-float bMinOsc = ta.lowest(bOsc, 15)[2]
-float bMaxOsc = ta.highest(bOsc, 15)[2]
-float bSar    = ta.sar(0.02, 0.02, 0.20)
-float bLo6    = ta.lowest(low, 6)
-float bHi6    = ta.highest(high, 6)
-float bHi2    = ta.highest(high, 2)[1]
+// SK3 Sperandeo V2 (4,2) & SK6 Trendline Pivots (5,2)
+float sPhVal = ta.pivothigh(high, 4, 2)
+float sPlVal = ta.pivotlow(low, 4, 2)
+float kPhVal = ta.pivothigh(high, 5, 2)
+float kPlVal = ta.pivotlow(low, 5, 2)
 
-bool bWBot = not na(bMinPB) and (bMinPB < 0.0) and (bPctB[1] < 0.20 or bPctB < 0.25) and (bPctB > bMinPB + 0.10) and (bOsc > bOsc[1]) and (bOsc > bMinOsc + 3.0) and (close > open)
-bool bMTop = (not na(bMaxPB) and (bMaxPB > 1.0) and (bPctB >= 0.85 or bPctB[1] >= 0.90) and (bOsc < bMaxOsc - 3.0) and (bOsc < bOsc[1]) and (close < bHi2)) or ((bPctB > 0.95) and (bOsc < 55.0) and (bOsc < bOsc[1]))
-bool bHBull = not bMTop and ((bPctB > 0.55 and bPctB < 0.95 and bMbSlp >= 0 and bOsc >= 50.0) or (bPctB >= 0.95 and bOsc >= 60.0 and bOsc >= bOsc[1] - 2.0))
-bool bHBear = not bWBot and ((bPctB < 0.45 and bPctB > 0.05 and bMbSlp <= 0 and bOsc <= 50.0) or (bPctB <= 0.05 and bOsc <= 40.0 and bOsc <= bOsc[1] + 2.0))
+// SK4 Bollinger V2
+float bMb    = ta.sma(close, 20)
+float bSd    = ta.stdev(close, 20)
+float bUb    = bMb + 2.0 * bSd
+float bLb    = bMb - 2.0 * bSd
+float bPctB  = (bUb - bLb) > eps ? (close - bLb) / (bUb - bLb) : 0.5
+float bBw    = bMb > eps ? (bUb - bLb) / bMb : 0.0
+float bBwLo  = ta.lowest(bBw, 50)
+float bMbSlp = bMb - bMb[5]
+float bRsi   = ta.rsi(close, 10)
+float bMfi   = ta.mfi(hlc3, 10)
+float bOsc   = bOscType == "MFI" ? bMfi : bRsi
+float bMinPB = ta.lowest(bPctB, 15)[2]
+float bMaxPB = ta.highest(bPctB, 15)[2]
+float bMinO  = ta.lowest(bOsc, 15)[2]
+float bMaxO  = ta.highest(bOsc, 15)[2]
+float bLo6   = ta.lowest(low, 6)
+float bHi6   = ta.highest(high, 6)
+bool  bDead  = not na(bBwLo) and bBw <= bBwLo * 1.15 and bPctB >= 0.35 and bPctB <= 0.65
+bool  bWBot  = not na(bMinPB) and bMinPB < 0.0 and (bPctB[1] < 0.25 or bPctB < 0.30) and bPctB > bMinPB + 0.12 and bOsc > bMinO + 6.0 and bOsc > bOsc[1] and close > open and close > high[1]
+bool  bMTop  = not na(bMaxPB) and bMaxPB > 1.0 and (bPctB[1] >= 0.85 or bPctB >= 0.80) and bOsc < bMaxO - 6.0 and bOsc < bOsc[1] and close < open and close < low[1]
+bool  bMidL  = bMbSlp > 0 and mRecLo3P <= bMb + 0.3 * atr14 and close > bLb and bPctB >= 0.52 and bPctB <= 0.88 and close > open and bOsc >= 48 and bOsc > bOsc[1] and not bMTop
+bool  bMidS  = bMbSlp < 0 and mRecHi3P >= bMb - 0.3 * atr14 and close < bUb and bPctB >= 0.12 and bPctB <= 0.48 and close < open and bOsc <= 52 and bOsc < bOsc[1] and not bWBot
+bool  bHBull = not bMTop and not bDead and bPctB > 0.55 and bMbSlp >= 0 and bOsc >= 52
+bool  bHBear = not bWBot and not bDead and bPctB < 0.45 and bMbSlp <= 0 and bOsc <= 48
 
-// --- SK5: Coulling VPA precomputation ---
-float vVolSma  = ta.sma(volume, 20)
-float vTrendMa = ta.sma(close, 10)
-bool  vHasVol  = not na(volume) and not na(vVolSma) and vVolSma > eps
-float vVolRat  = vHasVol ? (volume / vVolSma) : 1.0
-bool  vIsLow   = vHasVol and vVolRat < 0.80
-bool  vIsHigh  = vHasVol and vVolRat >= vVolHighM
-bool  vIsUltra = vHasVol and vVolRat >= 1.80
-float vRng     = math.max(high - low, eps)
-float vSprRat  = atr14 > eps ? (vRng / atr14) : 1.0
-float vBodyP   = math.abs(close - open) / vRng
-float vUpWick  = (high - math.max(open, close)) / vRng
-float vDnWick  = (math.min(open, close) - low) / vRng
-float vClsPos  = (close - low) / vRng
-bool  vInDn    = not na(vTrendMa[1]) and close[1] < vTrendMa[1] and close[1] < close[4]
-bool  vInUp    = not na(vTrendMa[1]) and close[1] > vTrendMa[1] and close[1] > close[4]
-bool  vIsoHi   = high[1] > high[2] and high[1] > high and low[1] > low[2] and low[1] > low
-bool  vIsoLo   = low[1] < low[2] and low[1] < low and high[1] < high[2] and high[1] < high
+// SK5 VPA V2 + SK6 Volume & Box Precomputations
+float volSma   = ta.sma(volume, 20)
+float vTrMa    = ta.sma(close, 10)
+bool  hasVol   = not na(volume) and not na(volSma) and volSma > eps
+float volRatio = hasVol ? volume / volSma : 1.0
+bool  vIsHi    = hasVol and volRatio >= 1.25
+bool  vIsUlt   = hasVol and volRatio >= 1.80
+bool  vIsTrapV = hasVol and volRatio < 0.65
+bool  vInDn    = not na(vTrMa[1]) and close[1] < vTrMa[1] and close[1] < close[4]
+bool  vInUp    = not na(vTrMa[1]) and close[1] > vTrMa[1] and close[1] > close[4]
+bool  vPivHi5  = high[2] > high[4] and high[2] > high[3] and high[2] > high[1] and high[2] > high
+bool  vPivLo5  = low[2] < low[4] and low[2] < low[3] and low[2] < low[1] and low[2] < low
 
-// ── 3. State Variables for All 5 Skills + Consensus Engine ──────────────────
-// SK1 state
-var int   tVirtDir = 0
-var float tVirtPx  = na
-var float tVirtN   = na
-var bool  tLastWin = false
-var int   v1       = 0
-var float tEntPx   = na
-var float tEntN    = na
+float kWinHi   = ta.highest(high, boxMinB)[1]
+float kWinLo   = ta.lowest(low, boxMinB)[1]
+float kHi10P   = ta.highest(high, 10)[1]
+float kLo10P   = ta.lowest(low, 10)[1]
+float kHi20    = ta.highest(high, 20)
+float kLo20    = ta.lowest(low, 20)
+float kPos20   = (close - kLo20) / math.max(kHi20 - kLo20, eps)
 
-// SK2 state
-var int   v2       = 0
-var float mEntPx   = na
-var float mInitSL  = na
-var float mActSL   = na
-var float mInitSS  = na
-var float mActSS   = na
-var int   mBlw20   = 0
-var int   mAbv20   = 0
+// ── 3. Persistent States ────────────────────────────────────────────────────
+// SK1
+var int   v1 = 0
+var float tEntPx = na
+var float tEntN  = na
+var float tPeakH = na
+var float tTrgL  = na
+var float tActSL = na
+var float tActSS = na
 
-// SK3 state
+// SK2
+var int   v2 = 0
+var int   mArmCnt = 0
+var float mPivHi  = na
+var float mPivLo  = na
+var float mEntPx  = na
+var float mInitSL = na
+var float mActSL  = na
+var float mInitSS = na
+var float mActSS  = na
+var int   mBlwDef = 0
+var int   mAbvDef = 0
+
+// SK3
+var int   v3 = 0
 var float sPh1 = na
 var int   sXh1 = na
 var float sPh2 = na
@@ -200,158 +234,285 @@ var bool  sHiSwAct = false
 var int   sHiSwBar = na
 var float sHiSwPx  = na
 var bool  sUsedHi  = false
-var int   v3       = 0
-var int   sKind    = 0
 var float sActSL   = na
 var float sActSS   = na
 
-// SK4 state
-var int   v4       = 0
-var int   bKind    = 0
+// SK4
+var int   v4 = 0
+var int   bKind = 0
 
-// SK5 state
-var float vCeil    = na
-var float vFloor   = na
-var float vPress   = 0.0
-var int   v5       = 0
+// SK5
+var int   v5 = 0
+var float vCeil  = na
+var float vFloor = na
+var float vPress = 0.0
 
-// Master Consensus state
-var int   consState    = 0
-var int   lastBuyBar   = -10000
-var int   lastSellBar  = -10000
-var float consStopL    = na
-var float consStopS    = na
+// SK6 (Auto Trendline, Box, Breakdown, Stalling)
+var int   v6 = 0
+var float kPh1 = na
+var int   kXh1 = na
+var float kPh2 = na
+var int   kXh2 = na
+var float kPl1 = na
+var int   kXl1 = na
+var float kPl2 = na
+var int   kXl2 = na
+var bool  kBoxAct   = false
+var float kBoxTop   = na
+var float kBoxBot   = na
+var box   kCurBox   = na
+var float kLastBTop = na
+var float kLastBBot = na
+var int   kBrkBar   = -1000
+var int   kBrkDir   = 0
+var int   kStallAgo = 999
+var line  kUpLine   = na
+var line  kDnLine   = na
 
-int buyFireNow  = 0
-int sellFireNow = 0
+// Master Consensus
+var int   consState   = 0
+var int   lastBuyBar  = -10000
+var int   lastSellBar = -10000
+var float consStopL   = na
+var float consStopS   = na
+var float indEntPx    = na
+var float indInitRisk = na
+var int   buyTrig     = 0
+var int   sellTrig    = 0
 
-// ── 4. Confirmed-Bar Execution Loop (Zero Repainting) ───────────────────────
+// ── 4. Stop Aggregation Helpers (Enforces minStopAtr breathing room) ────────
+f_agg_stop_long(bool u1, float s1, bool u2, float s2, bool u3, float s3, bool u4, float s4, bool u5, float s5, bool u6, float s6, string mode, float atr, float minA) =>
+    float fb  = close - math.max(2.0, minA) * atr
+    float cap = close - minA * atr
+    float res = fb
+    if mode != "ATR Fallback (2x ATR)"
+        float sumS = 0.0
+        int   cntS = 0
+        float maxS = na
+        if u1 and not na(s1) and s1 < cap
+            sumS += s1
+            cntS += 1
+            maxS := na(maxS) ? s1 : math.max(maxS, s1)
+        if u2 and not na(s2) and s2 < cap
+            sumS += s2
+            cntS += 1
+            maxS := na(maxS) ? s2 : math.max(maxS, s2)
+        if u3 and not na(s3) and s3 < cap
+            sumS += s3
+            cntS += 1
+            maxS := na(maxS) ? s3 : math.max(maxS, s3)
+        if u4 and not na(s4) and s4 < cap
+            sumS += s4
+            cntS += 1
+            maxS := na(maxS) ? s4 : math.max(maxS, s4)
+        if u5 and not na(s5) and s5 < cap
+            sumS += s5
+            cntS += 1
+            maxS := na(maxS) ? s5 : math.max(maxS, s5)
+        if u6 and not na(s6) and s6 < cap
+            sumS += s6
+            cntS += 1
+            maxS := na(maxS) ? s6 : math.max(maxS, s6)
+        if cntS > 0
+            res := mode == "Average (均值均衡)" ? (sumS / cntS) : maxS
+    math.min(res, cap)
+
+f_agg_stop_short(bool u1, float s1, bool u2, float s2, bool u3, float s3, bool u4, float s4, bool u5, float s5, bool u6, float s6, string mode, float atr, float minA) =>
+    float fb  = close + math.max(2.0, minA) * atr
+    float cap = close + minA * atr
+    float res = fb
+    if mode != "ATR Fallback (2x ATR)"
+        float sumS = 0.0
+        int   cntS = 0
+        float minS = na
+        if u1 and not na(s1) and s1 > cap
+            sumS += s1
+            cntS += 1
+            minS := na(minS) ? s1 : math.min(minS, s1)
+        if u2 and not na(s2) and s2 > cap
+            sumS += s2
+            cntS += 1
+            minS := na(minS) ? s2 : math.min(minS, s2)
+        if u3 and not na(s3) and s3 > cap
+            sumS += s3
+            cntS += 1
+            minS := na(minS) ? s3 : math.min(minS, s3)
+        if u4 and not na(s4) and s4 > cap
+            sumS += s4
+            cntS += 1
+            minS := na(minS) ? s4 : math.min(minS, s4)
+        if u5 and not na(s5) and s5 > cap
+            sumS += s5
+            cntS += 1
+            minS := na(minS) ? s5 : math.min(minS, s5)
+        if u6 and not na(s6) and s6 > cap
+            sumS += s6
+            cntS += 1
+            minS := na(minS) ? s6 : math.min(minS, s6)
+        if cntS > 0
+            res := mode == "Average (均值均衡)" ? (sumS / cntS) : minS
+    math.max(res, cap)
+
+// ── 5. Real-Time SK6 Geometry Evaluation (Runs Every Tick for Live Visuals) ─
+bool  kHasDn  = not na(kPh1) and not na(kPh2) and kPh1 < kPh2 and kXh1 > kXh2
+bool  kHasUp  = not na(kPl1) and not na(kPl2) and kPl1 > kPl2 and kXl1 > kXl2
+float kDnTL   = kHasDn ? (kPh1 + (kPh1 - kPh2) / (kXh1 - kXh2) * (bar_index - kXh1)) : na
+float kDnTLP  = kHasDn ? (kPh1 + (kPh1 - kPh2) / (kXh1 - kXh2) * (bar_index - 1 - kXh1)) : na
+float kUpTL   = kHasUp ? (kPl1 + (kPl1 - kPl2) / (kXl1 - kXl2) * (bar_index - kXl1)) : na
+float kUpTLP  = kHasUp ? (kPl1 + (kPl1 - kPl2) / (kXl1 - kXl2) * (bar_index - 1 - kXl1)) : na
+
+bool  kTlUp   = kHasDn and close > kDnTL and close[1] <= kDnTLP and close > open and clsPos >= 0.55
+bool  kTlDn   = kHasUp and close < kUpTL and close[1] >= kUpTLP and close < open and clsPos <= 0.45
+bool  kBoxUp  = kBoxAct and close > kBoxTop + 0.10 * atr14 and close > open and clsPos >= 0.55
+bool  kBoxDn  = kBoxAct and close < kBoxBot - 0.10 * atr14 and close < open and clsPos <= 0.45
+bool  kStall  = hasVol and volRatio >= stallVolM and (close > ema20 or high >= kHi10P) and kPos20 >= 0.65 and ((upWk >= 0.40 and clsPos <= 0.50) or ((sprRat <= 0.85 or bodyP <= 0.25) and volRatio >= stallVolM * 1.15) or (high >= kHi10P and close < open and clsPos <= 0.45))
+bool  kStopV  = hasVol and volRatio >= stallVolM and (close < ema20 or low <= kLo10P) and kPos20 <= 0.35 and ((dnWk >= 0.40 and clsPos >= 0.50) or ((sprRat <= 0.85 or bodyP <= 0.25) and volRatio >= stallVolM * 1.15) or (low <= kLo10P and close > open and clsPos >= 0.55))
+
+// Real-time chart drawings (always extend right up to live bar)
+if showTL
+    if kHasUp
+        if na(kUpLine)
+            kUpLine := line.new(kXl2, kPl2, bar_index, kUpTL, color = color.new(color.lime, 15), width = 2)
+        else
+            line.set_xy1(kUpLine, kXl2, kPl2)
+            line.set_xy2(kUpLine, bar_index, kUpTL)
+    if kHasDn
+        if na(kDnLine)
+            kDnLine := line.new(kXh2, kPh2, bar_index, kDnTL, color = color.new(color.red, 15), width = 2)
+        else
+            line.set_xy1(kDnLine, kXh2, kPh2)
+            line.set_xy2(kDnLine, bar_index, kDnTL)
+
+if showBox and kBoxAct and not na(kCurBox)
+    box.set_right(kCurBox, bar_index)
+
+// ── 6. Confirmed-Bar 6-School State Machine ─────────────────────────────────
+buyTrig := 0
+sellTrig := 0
+
 if barstate.isconfirmed
-    // === Update SK1: Turtle ===
-    bool tAppF  = (tSysMode == "S1_20_10") and tUseS1Filt
-    bool tBullT = tAppF ? ((tRawLong and not tLastWin) or tFsLong) : tRawLong
-    bool tBearT = tAppF ? ((tRawShort and not tLastWin) or tFsShort) : tRawShort
-    bool tExitL = v1 == 1 and ((not na(tDExit) and close < tDExit) or (not na(tEntPx) and not na(tEntN) and close <= tEntPx - 2.0 * tEntN))
-    bool tExitS = v1 == -1 and ((not na(tUExit) and close > tUExit) or (not na(tEntPx) and not na(tEntN) and close >= tEntPx + 2.0 * tEntN))
-    if v1 == 1 and tExitL and not tBearT
+    // --- SK1: Turtle V2 ---
+    if v1 == 1
+        tPeakH := na(tPeakH) ? high : math.max(tPeakH, high)
+        if not na(tEntPx) and not na(tEntN) and tPeakH >= tEntPx + tEntN
+            tActSL := math.max(nz(tActSL, tEntPx - 2.0 * tEntN), tPeakH - 2.2 * atr20)
+    else if v1 == -1
+        tTrgL := na(tTrgL) ? low : math.min(tTrgL, low)
+        if not na(tEntPx) and not na(tEntN) and tTrgL <= tEntPx - tEntN
+            tActSS := math.min(nz(tActSS, tEntPx + 2.0 * tEntN), tTrgL + 2.2 * atr20)
+    if v1 == 1 and ((not na(tDExit) and close < tDExit) or (not na(tActSL) and close <= tActSL)) and not tBearT
         v1 := 0
         tEntPx := na
-        tEntN := na
-    else if v1 == -1 and tExitS and not tBullT
+        tActSL := na
+        tPeakH := na
+    else if v1 == -1 and ((not na(tUExit) and close > tUExit) or (not na(tActSS) and close >= tActSS)) and not tBullT
         v1 := 0
         tEntPx := na
-        tEntN := na
+        tActSS := na
+        tTrgL := na
     if tBullT and v1 != 1
         v1 := 1
         tEntPx := close
         tEntN := atr20
+        tPeakH := high
+        tActSL := close - 2.0 * atr20
+        tActSS := na
     else if tBearT and v1 != -1
         v1 := -1
         tEntPx := close
         tEntN := atr20
-    if tVirtDir == 1
-        if not na(tVirtPx) and not na(tVirtN) and close <= tVirtPx - 2.0 * tVirtN
-            tLastWin := false
-            tVirtDir := 0
-        else if not na(tDExit) and close < tDExit
-            tLastWin := close > tVirtPx
-            tVirtDir := 0
-    else if tVirtDir == -1
-        if not na(tVirtPx) and not na(tVirtN) and close >= tVirtPx + 2.0 * tVirtN
-            tLastWin := false
-            tVirtDir := 0
-        else if not na(tUExit) and close > tUExit
-            tLastWin := close < tVirtPx
-            tVirtDir := 0
-    if tVirtDir == 0
-        if tRawLong
-            tVirtDir := 1
-            tVirtPx := close
-            tVirtN := atr20
-        else if tRawShort
-            tVirtDir := -1
-            tVirtPx := close
-            tVirtN := atr20
+        tTrgL := low
+        tActSS := close + 2.0 * atr20
+        tActSL := na
 
-    // === Update SK2: Minervini VCP ===
-    mBlw20 := (not na(mMa20) and close < mMa20) ? (mBlw20 + 1) : 0
-    mAbv20 := (not na(mMa20) and close > mMa20) ? (mAbv20 + 1) : 0
-    if v2 == 1 and not na(mEntPx) and not na(mInitSL)
-        float rkL = mEntPx - mInitSL
-        if rkL > 0 and close >= mEntPx + 3.0 * rkL
-            mActSL := math.max(mActSL, mEntPx)
-    if v2 == -1 and not na(mEntPx) and not na(mInitSS)
-        float rkS = mInitSS - mEntPx
-        if rkS > 0 and close <= mEntPx - 3.0 * rkS
-            mActSS := math.min(mActSS, mEntPx)
-    bool mExitL = v2 == 1 and ((not na(mActSL) and close <= mActSL) or (not na(mMa50) and close < mMa50) or mBlw20 >= 2)
-    bool mExitS = v2 == -1 and ((not na(mActSS) and close >= mActSS) or (not na(mMa50) and close > mMa50) or mAbv20 >= 2)
-    if v2 == 1 and mExitL and not mBearT
+    // --- SK2: Minervini V2 ---
+    if mVcpNow
+        mArmCnt := 6
+        mPivHi := mHiT
+        mPivLo := mLoT
+    else if mArmCnt > 0
+        mArmCnt := mArmCnt - 1
+    bool mNotExtL = close <= ema21 + 3.0 * atr14
+    bool mNotExtS = close >= ema21 - 3.0 * atr14
+    bool mBullT   = (mS2Ok and mArmCnt > 0 and not na(mPivHi) and close > mPivHi and close > open and clsPos >= 0.55 and mNotExtL) or (mS2Ok and mRecLo3P <= ema21 + 0.5 * atr14 and close > ema21 and close > high[1] and close > open and clsPos >= 0.60 and mNotExtL)
+    bool mBearT   = (mS4Ok and mArmCnt > 0 and not na(mPivLo) and close < mPivLo and close < open and clsPos <= 0.45 and mNotExtS) or (mS4Ok and mRecHi3P >= ema21 - 0.5 * atr14 and close < ema21 and close < low[1] and close < open and clsPos <= 0.40 and mNotExtS)
+    mBlwDef := close < ema21 - 0.5 * atr14 ? mBlwDef + 1 : 0
+    mAbvDef := close > ema21 + 0.5 * atr14 ? mAbvDef + 1 : 0
+    if v2 == 1 and not na(mEntPx) and not na(mInitSL) and close >= mEntPx + 2.0 * (mEntPx - mInitSL)
+        mActSL := math.max(mActSL, mEntPx)
+    if v2 == -1 and not na(mEntPx) and not na(mInitSS) and close <= mEntPx - 2.0 * (mInitSS - mEntPx)
+        mActSS := math.min(mActSS, mEntPx)
+    if v2 == 1 and ((not na(mActSL) and close <= mActSL) or close < sma50 or mBlwDef >= 2) and not mBearT
         v2 := 0
-        mEntPx := na
-        mInitSL := na
         mActSL := na
-    else if v2 == -1 and mExitS and not mBullT
+    else if v2 == -1 and ((not na(mActSS) and close >= mActSS) or close > sma50 or mAbvDef >= 2) and not mBullT
         v2 := 0
-        mEntPx := na
-        mInitSS := na
         mActSS := na
     if mBullT and v2 != 1
         v2 := 1
         mEntPx := close
-        mInitSL := math.max(nz(mLoT, close - 1.5 * atr14) - 0.1 * atr14, close * (1.0 - mStopPct / 100.0))
+        mInitSL := math.max(math.min(math.min(nz(mPivLo, mRecLo3), mRecLo3) - 0.35 * atr14, close - 1.2 * atr14), close * (1.0 - mStopCap / 100.0))
         mActSL := mInitSL
-        mInitSS := na
         mActSS := na
+        mArmCnt := 0
     else if mBearT and v2 != -1
         v2 := -1
         mEntPx := close
-        mInitSS := math.min(nz(mHiT, close + 1.5 * atr14) + 0.1 * atr14, close * (1.0 + mStopPct / 100.0))
+        mInitSS := math.min(math.max(math.max(nz(mPivHi, mRecHi3), mRecHi3) + 0.35 * atr14, close + 1.2 * atr14), close * (1.0 + mStopCap / 100.0))
         mActSS := mInitSS
-        mInitSL := na
         mActSL := na
+        mArmCnt := 0
 
-    // === Update SK3: Sperandeo 1-2-3 & 2B ===
-    if not na(sPhVal)
-        sPh2 := sPh1
-        sXh2 := sXh1
-        sPh1 := sPhVal
-        sXh1 := bar_index - sPivR
-        sUsedHi := false
-        sHiSwAct := false
-        if v3 == -1 and not na(sActSS)
-            float trS = sPh1 + 0.25 * atr14
-            if trS < sActSS and trS > close
-                sActSS := trS
-    if not na(sPlVal)
-        sPl2 := sPl1
-        sXl2 := sXl1
-        sPl1 := sPlVal
-        sXl1 := bar_index - sPivR
-        sUsedLo := false
-        sLoSwAct := false
-        if v3 == 1 and not na(sActSL)
-            float trL = sPl1 - 0.25 * atr14
-            if trL > sActSL and trL < close
-                sActSL := trL
-    bool sHasDn = not na(sPh1) and not na(sPh2) and sPh1 < sPh2 and sXh1 > sXh2
-    bool sHasUp = not na(sPl1) and not na(sPl2) and sPl1 > sPl2 and sXl1 > sXl2
-    float sDnTL = sHasDn ? (sPh1 + (sPh1 - sPh2) / (sXh1 - sXh2) * (bar_index - sXh1)) : na
-    float sUpTL = sHasUp ? (sPl1 + (sPl1 - sPl2) / (sXl1 - sXl2) * (bar_index - sXl1)) : na
-    bool sBull123 = sHasDn and close > sDnTL and not na(sPl1) and not na(sPl2) and sPl1 > sPl2 and sXl1 > sXl2 and close > sPh1 and close[1] <= sPh1
-    bool sBear123 = sHasUp and close < sUpTL and not na(sPh1) and not na(sPh2) and sPh1 < sPh2 and sXh1 > sXh2 and close < sPl1 and close[1] >= sPl1
-
-    bool sBull2b = false
+    // --- SK3: Sperandeo V2 ---
+    if not na(sPhVal) and (na(sPl1) or math.abs(sPhVal - sPl1) >= 1.2 * atr14)
+        int nXh = bar_index - 2
+        if not na(sXh1) and (na(sXl1) or sXh1 > sXl1)
+            if sPhVal > sPh1
+                sPh1 := sPhVal
+                sXh1 := nXh
+                sUsedHi := false
+                sHiSwAct := false
+        else
+            sPh2 := sPh1
+            sXh2 := sXh1
+            sPh1 := sPhVal
+            sXh1 := nXh
+            sUsedHi := false
+            sHiSwAct := false
+    if not na(sPlVal) and (na(sPh1) or math.abs(sPh1 - sPlVal) >= 1.2 * atr14)
+        int nXl = bar_index - 2
+        if not na(sXl1) and (na(sXh1) or sXl1 > sXh1)
+            if sPlVal < sPl1
+                sPl1 := sPlVal
+                sXl1 := nXl
+                sUsedLo := false
+                sLoSwAct := false
+        else
+            sPl2 := sPl1
+            sXl2 := sXl1
+            sPl1 := sPlVal
+            sXl1 := nXl
+            sUsedLo := false
+            sLoSwAct := false
+    bool  sHasDn = not na(sPh1) and not na(sPh2) and sPh1 < sPh2 and sXh1 > sXh2
+    bool  sHasUp = not na(sPl1) and not na(sPl2) and sPl1 > sPl2 and sXl1 > sXl2
+    float sDnTL  = sHasDn ? (sPh1 + (sPh1 - sPh2) / (sXh1 - sXh2) * (bar_index - sXh1)) : na
+    float sUpTL  = sHasUp ? (sPl1 + (sPl1 - sPl2) / (sXl1 - sXl2) * (bar_index - sXl1)) : na
+    bool  sBull123 = sHasDn and close > sDnTL and sHasUp and close > sPh1 and close[1] <= sPh1
+    bool  sBear123 = sHasUp and close < sUpTL and sHasDn and close < sPl1 and close[1] >= sPl1
+    bool  sBullBos = sHasUp and not na(sPh1) and close > sPh1 and close[1] <= sPh1 and close > open and clsPos >= 0.55
+    bool  sBearBos = sHasDn and not na(sPl1) and close < sPl1 and close[1] >= sPl1 and close < open and clsPos <= 0.45
+    bool  sBull2b  = false
     if not na(sPl1) and not sUsedLo
-        if not sLoSwAct and low < sPl1
+        if not sLoSwAct and low < sPl1 - 0.15 * atr14
             sLoSwAct := true
             sLoSwBar := bar_index
             sLoSwPx := low
         else if sLoSwAct
             sLoSwPx := math.min(sLoSwPx, low)
         if sLoSwAct
-            if bar_index - sLoSwBar <= sMax2b
-                if close > sPl1 and close > open
+            if bar_index - sLoSwBar <= 4
+                if close > sPl1 and close > open and clsPos >= 0.60 and (bodyP >= 0.35 or dnWk >= 0.35)
                     sBull2b := true
                     sUsedLo := true
                     sLoSwAct := false
@@ -359,51 +520,50 @@ if barstate.isconfirmed
                 sLoSwAct := false
     bool sBear2b = false
     if not na(sPh1) and not sUsedHi
-        if not sHiSwAct and high > sPh1
+        if not sHiSwAct and high > sPh1 + 0.15 * atr14
             sHiSwAct := true
             sHiSwBar := bar_index
             sHiSwPx := high
         else if sHiSwAct
             sHiSwPx := math.max(sHiSwPx, high)
         if sHiSwAct
-            if bar_index - sHiSwBar <= sMax2b
-                if close < sPh1 and close < open
+            if bar_index - sHiSwBar <= 4
+                if close < sPh1 and close < open and clsPos <= 0.40 and (bodyP >= 0.35 or upWk >= 0.35)
                     sBear2b := true
                     sUsedHi := true
                     sHiSwAct := false
             else
                 sHiSwAct := false
-
-    bool sBullT = sBull123 or sBull2b
-    bool sBearT = sBear123 or sBear2b
-    bool sExitL = v3 == 1 and ((not na(sActSL) and close < sActSL) or (not na(sPl1) and close < sPl1 and bar_index > sXl1 + sPivR))
-    bool sExitS = v3 == -1 and ((not na(sActSS) and close > sActSS) or (not na(sPh1) and close > sPh1 and bar_index > sXh1 + sPivR))
-    if v3 == 1 and sExitL and not sBearT
+    bool sBullT = sBull123 or sBullBos or sBull2b
+    bool sBearT = sBear123 or sBearBos or sBear2b
+    if v3 == 1 and ((not na(sActSL) and close < sActSL) or (not na(sPl1) and close < sPl1 - 0.25 * atr14 and bar_index > sXl1 + 2)) and not sBearT
         v3 := 0
-        sKind := 0
         sActSL := na
-    else if v3 == -1 and sExitS and not sBullT
+    else if v3 == -1 and ((not na(sActSS) and close > sActSS) or (not na(sPh1) and close > sPh1 + 0.25 * atr14 and bar_index > sXh1 + 2)) and not sBullT
         v3 := 0
-        sKind := 0
         sActSS := na
     if sBullT and v3 != 1
         v3 := 1
-        sKind := sBull123 ? 1 : 2
-        sActSL := (sBull2b and not na(sLoSwPx) ? sLoSwPx : nz(sPl1, low)) - 0.25 * atr14
+        sActSL := math.min((sBull2b and not na(sLoSwPx) ? sLoSwPx : nz(sPl1, low)) - 0.60 * atr14, close - 1.2 * atr14)
         sActSS := na
     else if sBearT and v3 != -1
         v3 := -1
-        sKind := sBear123 ? 1 : 2
-        sActSS := (sBear2b and not na(sHiSwPx) ? sHiSwPx : nz(sPh1, high)) + 0.25 * atr14
+        sActSS := math.max((sBear2b and not na(sHiSwPx) ? sHiSwPx : nz(sPh1, high)) + 0.60 * atr14, close + 1.2 * atr14)
         sActSL := na
 
-    // === Update SK4: Bollinger Dual-State ===
+    // --- SK4: Bollinger V2 ---
     if bMTop
         v4 := -1
         bKind := 2
     else if bWBot
         v4 := 1
         bKind := 2
+    else if bMidL
+        v4 := 1
+        bKind := 3
+    else if bMidS
+        v4 := -1
+        bKind := 3
     else if bHBull
         v4 := 1
         bKind := 1
@@ -411,310 +571,335 @@ if barstate.isconfirmed
         v4 := -1
         bKind := 1
     else
-        if v4 == 1 and (bPctB < 0.45 or (bSar > close and bPctB < 0.50))
+        if v4 == 1 and bPctB < 0.38
             v4 := 0
             bKind := 0
-        else if v4 == -1 and (bPctB > 0.55 or (bSar < close and bPctB > 0.50))
+        else if v4 == -1 and bPctB > 0.62
             v4 := 0
             bKind := 0
 
-    // === Update SK5: Coulling VPA ===
+    // --- SK5: VPA V2 ---
     float vPrevC = vCeil
     float vPrevF = vFloor
-    if vIsoHi
-        vCeil := high[1]
-    if vIsoLo
-        vFloor := low[1]
-    float vImp = 0.0
-    bool  vTrapB = false
-    bool  vTrapS = false
-    if vHasVol
-        if close > open and vSprRat >= 1.10 and vBodyP >= 0.55 and vClsPos >= 0.70 and vIsHigh
-            vImp += 45.0
-        if close < open and vSprRat >= 1.10 and vBodyP >= 0.55 and vClsPos <= 0.30 and vIsHigh
-            vImp -= 45.0
-        bool vStopV = vInDn and vDnWick >= 0.45 and vClsPos >= 0.55 and vIsHigh
-        if vStopV
-            vImp += vIsUltra ? 65.0 : 50.0
-        bool vTopV = vInUp and ((vUpWick >= 0.45 and vClsPos <= 0.45) or (vDnWick >= 0.50 and vBodyP <= 0.30)) and vIsHigh
-        if vTopV
-            vImp -= vIsUltra ? 65.0 : 50.0
-        if (vSprRat <= 0.70 or vBodyP <= 0.25) and vIsUltra and not vStopV and not vTopV
-            vImp += vInDn ? 35.0 : (vInUp ? -35.0 : 0.0)
-        vTrapB := close > open and vSprRat >= 1.10 and vBodyP >= 0.55 and vIsLow
-        vTrapS := close < open and vSprRat >= 1.10 and vBodyP >= 0.55 and vIsLow
+    if vPivHi5
+        vCeil := high[2]
+    if vPivLo5
+        vFloor := low[2]
+    bool vTrapB = false
+    bool vTrapS = false
+    if hasVol
+        float baseFlow = 10.0 * clv * math.min(volRatio, 2.0) * math.min(sprRat, 1.5)
+        float evImp    = 0.0
+        if close > open and sprRat >= 1.05 and bodyP >= 0.55 and clsPos >= 0.70 and vIsHi
+            evImp += 35.0
+        if close < open and sprRat >= 1.05 and bodyP >= 0.55 and clsPos <= 0.30 and vIsHi
+            evImp -= 35.0
+        bool vStop = vInDn and dnWk >= 0.45 and clsPos >= 0.55 and vIsHi
+        if vStop
+            evImp += vIsUlt ? 60.0 : 45.0
+        bool vTop  = vInUp and upWk >= 0.45 and clsPos <= 0.45 and vIsHi
+        if vTop
+            evImp -= vIsUlt ? 60.0 : 45.0
+        if (sprRat <= 0.70 or bodyP <= 0.25) and vIsUlt and not vStop and not vTop
+            evImp += vInDn ? 30.0 : (vInUp ? -30.0 : 0.0)
+        vTrapB := close > open and sprRat >= 1.25 and bodyP >= 0.60 and vIsTrapV
+        vTrapS := close < open and sprRat >= 1.25 and bodyP >= 0.60 and vIsTrapV
         if vTrapB
-            vImp -= 25.0
+            evImp -= 25.0
         if vTrapS
-            vImp += 25.0
+            evImp += 25.0
         if not na(vPrevC) and close > vPrevC and close[1] <= vPrevC
-            if vIsHigh
-                vImp += 55.0
-            else if vIsLow
-                vImp -= 20.0
+            if vIsHi
+                evImp += 45.0
+            else if vIsTrapV
+                evImp -= 20.0
                 vTrapB := true
         if not na(vPrevF) and close < vPrevF and close[1] >= vPrevF
-            if vIsHigh
-                vImp -= 55.0
-            else if vIsLow
-                vImp += 20.0
+            if vIsHi
+                evImp -= 45.0
+            else if vIsTrapV
+                evImp += 20.0
                 vTrapS := true
-        vImp := math.max(-100.0, math.min(100.0, vImp))
-        vPress := math.max(-100.0, math.min(100.0, vDecay * vPress + vImp))
+        bool noSup = v5 == 1 and volRatio < 0.85 and sprRat < 0.85 and close >= open - 0.5 * atr14
+        bool noDem = v5 == -1 and volRatio < 0.85 and sprRat < 0.85 and close <= open + 0.5 * atr14
+        float effD = (noSup or noDem) ? 0.95 : vDecay
+        vPress := math.max(-100.0, math.min(100.0, effD * vPress + math.max(-100.0, math.min(100.0, baseFlow + evImp))))
     else
         vPress := 0.0
-    v5 := not vHasVol ? 0 : (vPress >= 25.0 and not vTrapB ? 1 : (vPress <= -25.0 and not vTrapS ? -1 : 0))
+    if not hasVol
+        v5 := 0
+    else if v5 == 0
+        if vPress >= 25.0 and not vTrapB
+            v5 := 1
+        else if vPress <= -25.0 and not vTrapS
+            v5 := -1
+    else if v5 == 1
+        if vPress <= -25.0 and not vTrapS
+            v5 := -1
+        else if vPress < 10.0 or vTrapB
+            v5 := 0
+    else if v5 == -1
+        if vPress >= 25.0 and not vTrapB
+            v5 := 1
+        else if vPress > -10.0 or vTrapS
+            v5 := 0
 
-// ── 5. Compute Per-Skill Scores & Reference Stops ───────────────────────────
-float safeN  = math.max(nz(atr20, eps), eps)
-float tMid   = (not na(tUEntry) and not na(tDEntry)) ? (tUEntry + tDEntry) * 0.5 : close
-float tHalf  = (not na(tUEntry) and not na(tDEntry)) ? math.max((tUEntry - tDEntry) * 0.5, eps) : eps
-float sc1    = v1 == 1 ? math.max(20.0, math.min(100.0, 50.0 + 25.0 * (close - nz(tUEntry, close)) / safeN)) : (v1 == -1 ? math.max(-100.0, math.min(-20.0, -50.0 - 25.0 * (nz(tDEntry, close) - close) / safeN)) : math.max(-30.0, math.min(30.0, 30.0 * (close - tMid) / tHalf)))
-float sl1    = v1 == 1 ? math.max(nz(tEntPx, close) - 2.0 * nz(tEntN, atr20), nz(tDExit, close - 2.0 * atr20)) : math.max(close - 2.0 * atr20, nz(tDExit, close - 2.0 * atr20))
-float ss1    = v1 == -1 ? math.min(nz(tEntPx, close) + 2.0 * nz(tEntN, atr20), nz(tUExit, close + 2.0 * atr20)) : math.min(close + 2.0 * atr20, nz(tUExit, close + 2.0 * atr20))
+    // --- SK6: Trendlines, Consolidation Box, Breakdown & High-Volume Stalling ---
+    kStallAgo := kStall ? 0 : (kStallAgo + 1)
+    if not na(kPhVal) and (na(kPl1) or math.abs(kPhVal - kPl1) >= 1.0 * atr14)
+        int nXh = bar_index - 2
+        if not na(kXh1) and (na(kXl1) or kXh1 > kXl1)
+            if kPhVal > kPh1
+                kPh1 := kPhVal
+                kXh1 := nXh
+        else
+            kPh2 := kPh1
+            kXh2 := kXh1
+            kPh1 := kPhVal
+            kXh1 := nXh
+    if not na(kPlVal) and (na(kPh1) or math.abs(kPh1 - kPlVal) >= 1.0 * atr14)
+        int nXl = bar_index - 2
+        if not na(kXl1) and (na(kXh1) or kXl1 > kXh1)
+            if kPlVal < kPl1
+                kPl1 := kPlVal
+                kXl1 := nXl
+        else
+            kPl2 := kPl1
+            kXl2 := kXl1
+            kPl1 := kPlVal
+            kXl1 := nXl
 
-float sc2    = math.max(-100.0, math.min(100.0, (mS2Ok ? 35.0 : (mS4Ok ? -35.0 : 0.0)) + (mS2Ok and mVcpOk ? 25.0 : (mS4Ok and mVcpOk ? -25.0 : 0.0)) + (v2 == 1 ? 40.0 : (v2 == -1 ? -40.0 : 0.0))))
-float sl2    = v2 == 1 and not na(mActSL) ? mActSL : math.max(nz(mLoT, close - 1.5 * atr14) - 0.1 * atr14, close * (1.0 - mStopPct / 100.0))
-float ss2    = v2 == -1 and not na(mActSS) ? mActSS : math.min(nz(mHiT, close + 1.5 * atr14) + 0.1 * atr14, close * (1.0 + mStopPct / 100.0))
-
-float sc3    = v3 == 1 ? (sKind == 1 ? 85.0 : 70.0) : (v3 == -1 ? (sKind == 1 ? -85.0 : -70.0) : 0.0)
-float sl3    = v3 == 1 and not na(sActSL) ? sActSL : (nz(sPl1, low) - 0.25 * atr14)
-float ss3    = v3 == -1 and not na(sActSS) ? sActSS : (nz(sPh1, high) + 0.25 * atr14)
-
-float bRawSc = math.max(-100.0, math.min(100.0, 60.0 * math.max(-1.2, math.min(1.2, 2.0 * (bPctB - 0.5))) + 0.8 * (nz(bOsc, 50.0) - 50.0)))
-float sc4    = v4 == 1 and bKind == 2 ? 90.0 : (v4 == -1 and bKind == 2 ? -90.0 : (v4 == 1 ? math.max(20.0, bRawSc) : (v4 == -1 ? math.min(-20.0, bRawSc) : bRawSc)))
-float bSarL  = bSar < close ? bSar : bLb
-float bSarS  = bSar > close ? bSar : bUb
-float sl4    = bKind == 2 and v4 == 1 ? math.max(bLo6 - 0.2 * atr14, bSarL) : math.max(bMb - 0.5 * atr14, bSarL)
-float ss4    = bKind == 2 and v4 == -1 ? math.min(bHi6 + 0.2 * atr14, bSarS) : math.min(bMb + 0.5 * atr14, bSarS)
-
-float sc5    = vPress
-float sl5    = (not na(vFloor) and vFloor < close) ? math.max(vFloor - 0.25 * atr14, close - 2.0 * atr14) : (low - 1.5 * atr14)
-float ss5    = (not na(vCeil) and vCeil > close) ? math.min(vCeil + 0.25 * atr14, close + 2.0 * atr14) : (high + 1.5 * atr14)
-
-// ── 6. Majority Consensus Aggregation & Cooldown State Machine ──────────────
-int   activeCnt = (en1 ? 1 : 0) + (en2 ? 1 : 0) + (en3 ? 1 : 0) + (en4 ? 1 : 0) + (en5 ? 1 : 0)
-int   bullVotes = (en1 and v1 == 1 ? 1 : 0) + (en2 and v2 == 1 ? 1 : 0) + (en3 and v3 == 1 ? 1 : 0) + (en4 and v4 == 1 ? 1 : 0) + (en5 and v5 == 1 ? 1 : 0)
-int   bearVotes = (en1 and v1 == -1 ? 1 : 0) + (en2 and v2 == -1 ? 1 : 0) + (en3 and v3 == -1 ? 1 : 0) + (en4 and v4 == -1 ? 1 : 0) + (en5 and v5 == -1 ? 1 : 0)
-
-float totWeight  = (en1 ? w1 : 0.0) + (en2 ? w2 : 0.0) + (en3 ? w3 : 0.0) + (en4 ? w4 : 0.0) + (en5 ? w5 : 0.0)
-float bullWeight = (en1 and v1 == 1 ? w1 : 0.0) + (en2 and v2 == 1 ? w2 : 0.0) + (en3 and v3 == 1 ? w3 : 0.0) + (en4 and v4 == 1 ? w4 : 0.0) + (en5 and v5 == 1 ? w5 : 0.0)
-float bearWeight = (en1 and v1 == -1 ? w1 : 0.0) + (en2 and v2 == -1 ? w2 : 0.0) + (en3 and v3 == -1 ? w3 : 0.0) + (en4 and v4 == -1 ? w4 : 0.0) + (en5 and v5 == -1 ? w5 : 0.0)
-float netScore   = totWeight > eps ? ((en1 ? w1 * sc1 : 0.0) + (en2 ? w2 * sc2 : 0.0) + (en3 ? w3 * sc3 : 0.0) + (en4 ? w4 * sc4 : 0.0) + (en5 ? w5 * sc5 : 0.0)) / totWeight : 0.0
-
-bool rawBullCons = voteMode == "Count (赞成票数)" ? (bullVotes >= minVotes and bullVotes > bearVotes) : (bullWeight >= minWeight and bullWeight > bearWeight)
-bool rawBearCons = voteMode == "Count (赞成票数)" ? (bearVotes >= minVotes and bearVotes > bullVotes) : (bearWeight >= minWeight and bearWeight > bullWeight)
-
-// Synthesize Consensus Reference Stop-Loss from agreeing voters
-f_agg_stop_long(bool _u1, float _s1, bool _u2, float _s2, bool _u3, float _s3, bool _u4, float _s4, bool _u5, float _s5, string _mode, float _atr) =>
-    float _fb = close - 2.0 * _atr
-    float _cap = close - 0.5 * _atr
-    if _mode == "ATR Fallback (2x ATR)"
-        _fb
+    if kBoxAct
+        if kBoxUp
+            if showBox and not na(kCurBox)
+                box.set_right(kCurBox, bar_index)
+                box.set_bgcolor(kCurBox, color.new(color.green, 88))
+                box.set_border_color(kCurBox, color.new(color.lime, 30))
+            kLastBTop := kBoxTop
+            kLastBBot := kBoxBot
+            kBrkBar := bar_index
+            kBrkDir := 1
+            kBoxAct := false
+            kCurBox := na
+            if showEvLbl
+                label.new(bar_index, low, "BOX↑突破", style = label.style_label_up, color = color.new(color.teal, 10), textcolor = color.white, size = size.tiny)
+        else if kBoxDn
+            if showBox and not na(kCurBox)
+                box.set_right(kCurBox, bar_index)
+                box.set_bgcolor(kCurBox, color.new(color.red, 88))
+                box.set_border_color(kCurBox, color.new(color.red, 20))
+            kLastBTop := kBoxTop
+            kLastBBot := kBoxBot
+            kBrkBar := bar_index
+            kBrkDir := -1
+            kBoxAct := false
+            kCurBox := na
+            if showEvLbl
+                label.new(bar_index, high, "BOX↓破位", style = label.style_label_down, color = color.new(color.red, 10), textcolor = color.white, size = size.tiny)
     else
-        float _sum = 0.0
-        int   _cnt = 0
-        float _maxS = na
-        if _u1 and not na(_s1) and _s1 < _cap
-            _sum += _s1
-            _cnt += 1
-            _maxS := na(_maxS) ? _s1 : math.max(_maxS, _s1)
-        if _u2 and not na(_s2) and _s2 < _cap
-            _sum += _s2
-            _cnt += 1
-            _maxS := na(_maxS) ? _s2 : math.max(_maxS, _s2)
-        if _u3 and not na(_s3) and _s3 < _cap
-            _sum += _s3
-            _cnt += 1
-            _maxS := na(_maxS) ? _s3 : math.max(_maxS, _s3)
-        if _u4 and not na(_s4) and _s4 < _cap
-            _sum += _s4
-            _cnt += 1
-            _maxS := na(_maxS) ? _s4 : math.max(_maxS, _s4)
-        if _u5 and not na(_s5) and _s5 < _cap
-            _sum += _s5
-            _cnt += 1
-            _maxS := na(_maxS) ? _s5 : math.max(_maxS, _s5)
-        _cnt == 0 ? _fb : (_mode == "Average (均值均衡)" ? (_sum / _cnt) : _maxS)
+        bool formBox = not na(kWinHi) and not na(kWinLo) and (kWinHi - kWinLo) <= boxMaxAtr * atr14 and (kWinHi - kWinLo) >= 0.4 * atr14 and close <= kWinHi and close >= kWinLo
+        if formBox
+            kBoxAct := true
+            kBoxTop := kWinHi
+            kBoxBot := kWinLo
+            if showBox
+                kCurBox := box.new(bar_index - boxMinB, kBoxTop, bar_index, kBoxBot, border_color = color.new(color.aqua, 35), border_width = 1, bgcolor = color.new(color.aqua, 91))
 
-f_agg_stop_short(bool _u1, float _s1, bool _u2, float _s2, bool _u3, float _s3, bool _u4, float _s4, bool _u5, float _s5, string _mode, float _atr) =>
-    float _fb = close + 2.0 * _atr
-    float _cap = close + 0.5 * _atr
-    if _mode == "ATR Fallback (2x ATR)"
-        _fb
+    if showEvLbl
+        if kTlUp and not kBoxUp
+            label.new(bar_index, low, "TL↑突破", style = label.style_label_up, color = color.new(color.green, 20), textcolor = color.white, size = size.tiny)
+        if kTlDn and not kBoxDn
+            label.new(bar_index, high, "TL↓破位", style = label.style_label_down, color = color.new(color.maroon, 15), textcolor = color.white, size = size.tiny)
+        if kStall
+            label.new(bar_index, high, "⚠放量滞涨", style = label.style_label_down, color = color.new(color.orange, 0), textcolor = color.black, size = size.small)
+        if kStopV
+            label.new(bar_index, low, "★放量止跌", style = label.style_label_up, color = color.new(color.aqua, 0), textcolor = color.black, size = size.small)
+
+    bool fakeDnRec = kBrkDir == -1 and (bar_index - kBrkBar <= 3) and not na(kLastBBot) and close > kLastBBot and close > open and clsPos >= 0.60
+    if kStall or kBoxDn or kTlDn
+        v6 := -1
+    else if kBoxUp or kTlUp or kStopV or fakeDnRec
+        v6 := 1
     else
-        float _sum = 0.0
-        int   _cnt = 0
-        float _minS = na
-        if _u1 and not na(_s1) and _s1 > _cap
-            _sum += _s1
-            _cnt += 1
-            _minS := na(_minS) ? _s1 : math.min(_minS, _s1)
-        if _u2 and not na(_s2) and _s2 > _cap
-            _sum += _s2
-            _cnt += 1
-            _minS := na(_minS) ? _s2 : math.min(_minS, _s2)
-        if _u3 and not na(_s3) and _s3 > _cap
-            _sum += _s3
-            _cnt += 1
-            _minS := na(_minS) ? _s3 : math.min(_minS, _s3)
-        if _u4 and not na(_s4) and _s4 > _cap
-            _sum += _s4
-            _cnt += 1
-            _minS := na(_minS) ? _s4 : math.min(_minS, _s4)
-        if _u5 and not na(_s5) and _s5 > _cap
-            _sum += _s5
-            _cnt += 1
-            _minS := na(_minS) ? _s5 : math.min(_minS, _s5)
-        _cnt == 0 ? _fb : (_mode == "Average (均值均衡)" ? (_sum / _cnt) : _minS)
+        if v6 == 1 and close < ema20 - 0.8 * atr14
+            v6 := 0
+        else if v6 == -1 and close > ema20 + 0.8 * atr14
+            v6 := 0
 
-float dynStopL = f_agg_stop_long(en1 and v1 == 1, sl1, en2 and v2 == 1, sl2, en3 and v3 == 1, sl3, en4 and v4 == 1, sl4, en5 and v5 == 1, sl5, stopMode, atr14)
-float dynStopS = f_agg_stop_short(en1 and v1 == -1, ss1, en2 and v2 == -1, ss2, en3 and v3 == -1, ss3, en4 and v4 == -1, ss4, en5 and v5 == -1, ss5, stopMode, atr14)
+    // --- 6-School Stops & Master Consensus ---
+    float sl1 = v1 == 1 and not na(tActSL) ? tActSL : (close - 2.0 * atr20)
+    float ss1 = v1 == -1 and not na(tActSS) ? tActSS : (close + 2.0 * atr20)
+    float sl2 = v2 == 1 and not na(mActSL) ? mActSL : math.max(close - 1.5 * atr14, close * (1.0 - mStopCap / 100.0))
+    float ss2 = v2 == -1 and not na(mActSS) ? mActSS : math.min(close + 1.5 * atr14, close * (1.0 + mStopCap / 100.0))
+    float sl3 = v3 == 1 and not na(sActSL) ? sActSL : math.min(nz(sPl1, low) - 0.60 * atr14, close - 1.2 * atr14)
+    float ss3 = v3 == -1 and not na(sActSS) ? sActSS : math.max(nz(sPh1, high) + 0.60 * atr14, close + 1.2 * atr14)
+    float sl4 = bKind == 2 and v4 == 1 ? math.min(bLo6 - 0.5 * atr14, close - 1.5 * atr14) : math.min(math.max(bMb - 1.0 * atr14, bLb), close - 1.5 * atr14)
+    float ss4 = bKind == 2 and v4 == -1 ? math.max(bHi6 + 0.5 * atr14, close + 1.5 * atr14) : math.max(math.min(bMb + 1.0 * atr14, bUb), close + 1.5 * atr14)
+    float sl5 = not na(vFloor) and vFloor < close ? math.min(math.max(vFloor - 0.35 * atr14, close - 2.2 * atr14), close - 1.4 * atr14) : (close - 1.6 * atr14)
+    float ss5 = not na(vCeil) and vCeil > close ? math.max(math.min(vCeil + 0.35 * atr14, close + 2.2 * atr14), close + 1.4 * atr14) : (close + 1.6 * atr14)
+    float sl6 = math.min(nz(kLastBBot, low) - 0.5 * atr14, close - 1.4 * atr14)
+    float ss6 = math.max(nz(kLastBTop, high) + 0.5 * atr14, close + 1.4 * atr14)
 
-bool allowBuyShow  = dirFilter == "Both" or dirFilter == "Long Only"
-bool allowSellShow = dirFilter == "Both" or dirFilter == "Short Only"
+    int   bullV = (en1 and v1 == 1 ? 1 : 0) + (en2 and v2 == 1 ? 1 : 0) + (en3 and v3 == 1 ? 1 : 0) + (en4 and v4 == 1 ? 1 : 0) + (en5 and v5 == 1 ? 1 : 0) + (en6 and v6 == 1 ? 1 : 0)
+    int   bearV = (en1 and v1 == -1 ? 1 : 0) + (en2 and v2 == -1 ? 1 : 0) + (en3 and v3 == -1 ? 1 : 0) + (en4 and v4 == -1 ? 1 : 0) + (en5 and v5 == -1 ? 1 : 0) + (en6 and v6 == -1 ? 1 : 0)
+    float bullW = (en1 and v1 == 1 ? w1 : 0.0) + (en2 and v2 == 1 ? w2 : 0.0) + (en3 and v3 == 1 ? w3 : 0.0) + (en4 and v4 == 1 ? w4 : 0.0) + (en5 and v5 == 1 ? w5 : 0.0) + (en6 and v6 == 1 ? w6 : 0.0)
+    float bearW = (en1 and v1 == -1 ? w1 : 0.0) + (en2 and v2 == -1 ? w2 : 0.0) + (en3 and v3 == -1 ? w3 : 0.0) + (en4 and v4 == -1 ? w4 : 0.0) + (en5 and v5 == -1 ? w5 : 0.0) + (en6 and v6 == -1 ? w6 : 0.0)
 
-if barstate.isconfirmed
-    // Exit check with hysteresis
-    if consState == 1 and (bullVotes <= exitVotes or rawBearCons or (not na(consStopL) and close <= consStopL))
+    bool allowL = dirFilter == "Both" or dirFilter == "Long Only" or (dirFilter == "Auto Regime (EMA200顺势)" and regBull)
+    bool allowS = dirFilter == "Both" or dirFilter == "Short Only" or (dirFilter == "Auto Regime (EMA200顺势)" and regBear)
+    bool stallBlock = vetoStall and kStallAgo <= 2
+
+    bool rawBull = allowL and not stallBlock and (voteMode == "Count (赞成票数)" ? (bullV >= minVotes and bullV > bearV) : (bullW >= minWeight and bullW > bearW))
+    bool rawBear = allowS and (voteMode == "Count (赞成票数)" ? (bearV >= minVotes and bearV > bullV) : (bearW >= minWeight and bearW > bullW))
+
+    float dynStopL = f_agg_stop_long(en1 and v1 == 1, sl1, en2 and v2 == 1, sl2, en3 and v3 == 1, sl3, en4 and v4 == 1, sl4, en5 and v5 == 1, sl5, en6 and v6 == 1, sl6, stopMode, atr14, minStopAtr)
+    float dynStopS = f_agg_stop_short(en1 and v1 == -1, ss1, en2 and v2 == -1, ss2, en3 and v3 == -1, ss3, en4 and v4 == -1, ss4, en5 and v5 == -1, ss5, en6 and v6 == -1, ss6, stopMode, atr14, minStopAtr)
+
+    if consState == 1 and not na(indEntPx) and not na(indInitRisk) and indInitRisk > 0 and close >= indEntPx + 1.2 * indInitRisk
+        consStopL := math.max(nz(consStopL, indEntPx), math.max(indEntPx, dynStopL))
+    else if consState == -1 and not na(indEntPx) and not na(indInitRisk) and indInitRisk > 0 and close <= indEntPx - 1.2 * indInitRisk
+        consStopS := math.min(nz(consStopS, indEntPx), math.min(indEntPx, dynStopS))
+
+    if consState == 1 and ((bullV == 0 and close < ema20) or rawBear or (not na(consStopL) and close <= consStopL))
         consState := 0
         consStopL := na
-    else if consState == -1 and (bearVotes <= exitVotes or rawBullCons or (not na(consStopS) and close >= consStopS))
+        indEntPx := na
+        indInitRisk := na
+    else if consState == -1 and ((bearV == 0 and close > ema20) or rawBull or (not na(consStopS) and close >= consStopS))
         consState := 0
         consStopS := na
+        indEntPx := na
+        indInitRisk := na
 
-    // Fresh state transition + Cooldown guard
-    if rawBullCons and consState != 1 and (bar_index - lastBuyBar >= cooldown)
+    if rawBull and consState != 1 and (bar_index - lastBuyBar >= cooldown)
         consState := 1
+        buyTrig := 1
         lastBuyBar := bar_index
+        indEntPx := close
         consStopL := dynStopL
+        indInitRisk := math.max(close - dynStopL, atr14)
         consStopS := na
-        buyFireNow := 1
-    else if rawBearCons and consState != -1 and (bar_index - lastSellBar >= cooldown)
+    else if rawBear and consState != -1 and (bar_index - lastSellBar >= cooldown)
         consState := -1
+        sellTrig := 1
         lastSellBar := bar_index
+        indEntPx := close
         consStopS := dynStopS
+        indInitRisk := math.max(dynStopS - close, atr14)
         consStopL := na
-        sellFireNow := 1
-    else if consState == 1 and not na(consStopL) and dynStopL > consStopL and dynStopL < close
-        consStopL := dynStopL
-    else if consState == -1 and not na(consStopS) and dynStopS < consStopS and dynStopS > close
-        consStopS := dynStopS
 
-bool confirmedBuy  = barstate.isconfirmed and buyFireNow == 1 and allowBuyShow
-bool confirmedSell = barstate.isconfirmed and sellFireNow == 1 and allowSellShow
-float refStopDisplay = consState == 1 ? nz(consStopL, dynStopL) : (consState == -1 ? nz(consStopS, dynStopS) : dynStopL)
+    // Dynamic JSON alert() strictly on bar close
+    if enJsonAlrt and (buyTrig == 1 or sellTrig == 1)
+        bool   isB   = buyTrig == 1
+        int    vCnt  = isB ? bullV : bearV
+        float  wCnt  = isB ? bullW : bearW
+        float  slPx  = isB ? consStopL : consStopS
+        float  slPct = not na(slPx) and close > 0 ? math.abs(close - slPx) / close * 100.0 : 0.0
+        int    actN  = (en1 ? 1 : 0) + (en2 ? 1 : 0) + (en3 ? 1 : 0) + (en4 ? 1 : 0) + (en5 ? 1 : 0) + (en6 ? 1 : 0)
+        string sArr  = ""
+        if en1 and v1 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"turtle_donchian\""
+        if en2 and v2 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"minervini_vcp\""
+        if en3 and v3 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"sperandeo_123_2b\""
+        if en4 and v4 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"bollinger_stat\""
+        if en5 and v5 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"coulling_vpa\""
+        if en6 and v6 == (isB ? 1 : -1)
+            sArr += (sArr == "" ? "" : ",") + "\"box_trendline_stall\""
+        string secP  = alrtSecret != "" ? ("\"secret\":\"" + alrtSecret + "\",") : ""
+        string tIso  = str.format("{0,date,yyyy-MM-dd'T'HH:mm:ss'Z'}", time_close)
+        string jPay  = "{" + secP + "\"event\":\"" + (isB ? "CONSENSUS_BUY" : "CONSENSUS_SELL") + "\",\"symbol\":\"" + syminfo.tickerid + "\",\"ticker\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"trigger_time_utc\":\"" + tIso + "\",\"direction\":\"" + (isB ? "BUY" : "SELL") + "\",\"option_bias\":\"" + (isB ? "CALL" : "PUT") + "\",\"price\":" + str.tostring(close, "0.00") + ",\"votes\":" + str.tostring(vCnt) + ",\"active_schools\":" + str.tostring(actN) + ",\"weighted_votes\":" + str.tostring(wCnt, "0.00") + ",\"agreeing_schools\":[" + sArr + "],\"stop_loss\":" + str.tostring(nz(slPx, close), "0.00") + ",\"stop_distance_pct\":" + str.tostring(slPct, "0.00") + "}"
+        alert(jPay, alert.freq_once_per_bar_close)
 
-// ── 7. Chart Visuals ────────────────────────────────────────────────────────
-bgcolor(showBg and consState == 1 ? color.new(color.green, 90) : (showBg and consState == -1 ? color.new(color.red, 90) : na))
-plot(showStop and consState == 1 ? consStopL : na, "Consensus Long Stop", color = color.lime, style = plot.style_linebr, linewidth = 2)
-plot(showStop and consState == -1 ? consStopS : na, "Consensus Short Stop", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+// Optional live intrabar alert on high-volume stalling or box/trendline breakdown
+if enLiveAlrt and barstate.islast and not barstate.isconfirmed
+    if kStall
+        alert("{\"event\":\"LIVE_HV_STALLING\",\"symbol\":\"" + syminfo.tickerid + "\",\"timeframe\":\"" + timeframe.period + "\",\"price\":" + str.tostring(close, "0.00") + "}", alert.freq_once_per_bar)
+    else if kBoxDn or kTlDn
+        alert("{\"event\":\"LIVE_BREAKDOWN\",\"symbol\":\"" + syminfo.tickerid + "\",\"timeframe\":\"" + timeframe.period + "\",\"price\":" + str.tostring(close, "0.00") + "}", alert.freq_once_per_bar)
 
-plotshape(confirmedBuy, "Consensus BUY", style = shape.labelup, location = location.belowbar, color = color.new(color.lime, 10), textcolor = color.black, size = size.normal, text = "共识买")
-plotshape(confirmedSell, "Consensus SELL", style = shape.labeldown, location = location.abovebar, color = color.new(color.red, 10), textcolor = color.white, size = size.normal, text = "共识卖")
+// Real-time live unconfirmed chart preview tag
+var label liveTag = na
+if showLiveW and barstate.islast and not barstate.isconfirmed
+    string wTxt = kStall ? "⚡实时:放量滞涨" : ((kBoxDn or kTlDn) ? "⚡实时:破位预警" : ((kBoxUp or kTlUp) ? "⚡实时:突破箱体/趋势线" : (kStopV ? "⚡实时:放量止跌" : "")))
+    if not na(liveTag)
+        label.delete(liveTag)
+        liveTag := na
+    if wTxt != ""
+        bool isUpW = kBoxUp or kTlUp or kStopV
+        liveTag := label.new(bar_index, isUpW ? low : high, wTxt, style = isUpW ? label.style_label_up : label.style_label_down, color = color.new(isUpW ? color.aqua : color.orange, 5), textcolor = color.black, size = size.small)
+else if barstate.isconfirmed and not na(liveTag)
+    label.delete(liveTag)
+    liveTag := na
 
-// ── 8. Top-Right Real-Time Consensus Dashboard Table ────────────────────────
-f_vote_txt(bool _en, int _v) =>
-    not _en ? "已禁用" : (_v == 1 ? "买 (+1)" : (_v == -1 ? "卖 (-1)" : "观 (0)"))
+// ── 7. Visual Plots & Real-Time Tick-Updating HUD Table ─────────────────────
+plot(showEma200 ? ema200 : na, "EMA200 Regime", color = color.new(color.yellow, 35), linewidth = 2)
+plot(showStop and consState == 1 ? consStopL : na, "Consensus Stop L", color = color.lime, style = plot.style_linebr, linewidth = 2)
+plot(showStop and consState == -1 ? consStopS : na, "Consensus Stop S", color = color.fuchsia, style = plot.style_linebr, linewidth = 2)
+plotshape(buyTrig == 1, "Consensus BUY", shape.labelup, location.belowbar, color.new(color.teal, 0), textcolor = color.white, size = size.normal, text = "共识买入")
+plotshape(sellTrig == 1, "Consensus SELL", shape.labeldown, location.abovebar, color.new(color.red, 0), textcolor = color.white, size = size.normal, text = "共识做空")
 
-f_vote_col(bool _en, int _v) =>
-    not _en ? color.gray : (_v == 1 ? color.lime : (_v == -1 ? color.red : color.silver))
+// Real-time HUD refreshes on EVERY tick on the last bar!
+var table hud = table.new(position.top_right, 4, 10, bgcolor = color.new(#12161f, 12), border_color = color.new(color.gray, 60), border_width = 1, frame_color = color.new(color.gray, 40), frame_width = 1)
 
-var table dash = table.new(position.top_right, 4, 9, bgcolor = color.new(#10141c, 12), border_width = 1, border_color = color.new(color.gray, 40))
+f_v_txt(int v, bool on) =>
+    not on ? "关闭" : (v == 1 ? "看多 +1" : (v == -1 ? "看空 -1" : "观望 0"))
+f_v_col(int v, bool on) =>
+    not on ? color.gray : (v == 1 ? color.lime : (v == -1 ? color.red : color.silver))
 
 if showTable and barstate.islast
-    string bannerTxt = consState == 1 ? "共识看多 (BUY)" : (consState == -1 ? "共识看空 (SELL)" : "观望等待 (WAIT)")
-    color  bannerCol = consState == 1 ? color.lime : (consState == -1 ? color.red : color.silver)
+    int liveV6 = kStall or kBoxDn or kTlDn ? -1 : (kBoxUp or kTlUp or kStopV ? 1 : v6)
+    int bTot   = (en1 and v1 == 1 ? 1 : 0) + (en2 and v2 == 1 ? 1 : 0) + (en3 and v3 == 1 ? 1 : 0) + (en4 and v4 == 1 ? 1 : 0) + (en5 and v5 == 1 ? 1 : 0) + (en6 and liveV6 == 1 ? 1 : 0)
+    int sTot   = (en1 and v1 == -1 ? 1 : 0) + (en2 and v2 == -1 ? 1 : 0) + (en3 and v3 == -1 ? 1 : 0) + (en4 and v4 == -1 ? 1 : 0) + (en5 and v5 == -1 ? 1 : 0) + (en6 and liveV6 == -1 ? 1 : 0)
+    string modeTag = barstate.isconfirmed ? "✔已收盘" : "⚡实时"
 
-    table.cell(dash, 0, 0, "五流派共识总控", text_color = color.white, bgcolor = color.new(color.navy, 20), text_size = size.small)
-    table.cell(dash, 1, 0, "状态", text_color = color.white, bgcolor = color.new(color.navy, 20), text_size = size.small)
-    table.cell(dash, 2, 0, "强度分", text_color = color.white, bgcolor = color.new(color.navy, 20), text_size = size.small)
-    table.cell(dash, 3, 0, "单流派止损", text_color = color.white, bgcolor = color.new(color.navy, 20), text_size = size.small)
+    table.cell(hud, 0, 0, "六流派实时共识 V2.5", text_color = color.white, bgcolor = color.new(#1e293b, 0), text_size = size.small)
+    table.cell(hud, 1, 0, modeTag, text_color = barstate.isconfirmed ? color.lime : color.yellow, bgcolor = color.new(#1e293b, 0), text_size = size.small)
+    table.cell(hud, 2, 0, "现价 " + str.tostring(close, "0.00"), text_color = color.white, bgcolor = color.new(#1e293b, 0), text_size = size.small)
+    table.cell(hud, 3, 0, "多" + str.tostring(bTot) + " / 空" + str.tostring(sTot), text_color = bTot >= minVotes ? color.lime : (sTot >= minVotes ? color.red : color.silver), bgcolor = color.new(#1e293b, 0), text_size = size.small)
 
-    // Row 1: Turtle
-    table.cell(dash, 0, 1, "1. 海龟唐奇安", text_color = en1 ? color.white : color.gray, text_size = size.small)
-    table.cell(dash, 1, 1, f_vote_txt(en1, v1), text_color = f_vote_col(en1, v1), text_size = size.small)
-    table.cell(dash, 2, 1, en1 ? str.tostring(sc1, "#.0") : "-", text_color = f_vote_col(en1, v1), text_size = size.small)
-    table.cell(dash, 3, 1, en1 ? str.tostring(v1 == -1 ? ss1 : sl1, format.mintick) : "-", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 0, 1, "1. 海龟通道 V2", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 1, f_v_txt(v1, en1), text_color = f_v_col(v1, en1), text_size = size.tiny)
+    table.cell(hud, 2, 1, "55中轨", text_color = color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 1, not na(tMReg) ? str.tostring(tMReg, "0.00") : "-", text_color = color.silver, text_size = size.tiny)
 
-    // Row 2: Minervini
-    table.cell(dash, 0, 2, "2. 米勒维尼 VCP", text_color = en2 ? color.white : color.gray, text_size = size.small)
-    table.cell(dash, 1, 2, f_vote_txt(en2, v2), text_color = f_vote_col(en2, v2), text_size = size.small)
-    table.cell(dash, 2, 2, en2 ? str.tostring(sc2, "#.0") : "-", text_color = f_vote_col(en2, v2), text_size = size.small)
-    table.cell(dash, 3, 2, en2 ? str.tostring(v2 == -1 ? ss2 : sl2, format.mintick) : "-", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 0, 2, "2. 米勒维尼 VCP", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 2, f_v_txt(v2, en2), text_color = f_v_col(v2, en2), text_size = size.tiny)
+    table.cell(hud, 2, 2, mArmCnt > 0 ? "蓄势上膛" : (mS2Ok ? "S2多头" : (mS4Ok ? "S4空头" : "中性")), text_color = mArmCnt > 0 ? color.yellow : color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 2, str.tostring(ema21, "0.00"), text_color = color.silver, text_size = size.tiny)
 
-    // Row 3: Sperandeo
-    table.cell(dash, 0, 3, "3. 维克托 123/2B", text_color = en3 ? color.white : color.gray, text_size = size.small)
-    table.cell(dash, 1, 3, f_vote_txt(en3, v3), text_color = f_vote_col(en3, v3), text_size = size.small)
-    table.cell(dash, 2, 3, en3 ? str.tostring(sc3, "#.0") : "-", text_color = f_vote_col(en3, v3), text_size = size.small)
-    table.cell(dash, 3, 3, en3 ? str.tostring(v3 == -1 ? ss3 : sl3, format.mintick) : "-", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 0, 3, "3. 维克托结构", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 3, f_v_txt(v3, en3), text_color = f_v_col(v3, en3), text_size = size.tiny)
+    table.cell(hud, 2, 3, "123/BOS/2B", text_color = color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 3, not na(sPl1) ? str.tostring(sPl1, "0.00") : "-", text_color = color.silver, text_size = size.tiny)
 
-    // Row 4: Bollinger
-    table.cell(dash, 0, 4, "4. 布林统计双态", text_color = en4 ? color.white : color.gray, text_size = size.small)
-    table.cell(dash, 1, 4, f_vote_txt(en4, v4), text_color = f_vote_col(en4, v4), text_size = size.small)
-    table.cell(dash, 2, 4, en4 ? str.tostring(sc4, "#.0") : "-", text_color = f_vote_col(en4, v4), text_size = size.small)
-    table.cell(dash, 3, 4, en4 ? str.tostring(v4 == -1 ? ss4 : sl4, format.mintick) : "-", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 0, 4, "4. 布林回踩/背离", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 4, f_v_txt(v4, en4), text_color = f_v_col(v4, en4), text_size = size.tiny)
+    table.cell(hud, 2, 4, "%b " + str.tostring(bPctB, "0.00"), text_color = color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 4, "RSI " + str.tostring(bOsc, "0.0"), text_color = color.silver, text_size = size.tiny)
 
-    // Row 5: Coulling VPA
-    table.cell(dash, 0, 5, "5. 威科夫 VPA", text_color = en5 ? color.white : color.gray, text_size = size.small)
-    table.cell(dash, 1, 5, f_vote_txt(en5, v5), text_color = f_vote_col(en5, v5), text_size = size.small)
-    table.cell(dash, 2, 5, en5 ? str.tostring(sc5, "#.0") : "-", text_color = f_vote_col(en5, v5), text_size = size.small)
-    table.cell(dash, 3, 5, en5 ? str.tostring(v5 == -1 ? ss5 : sl5, format.mintick) : "-", text_color = color.silver, text_size = size.small)
+    table.cell(hud, 0, 5, "5. 威科夫 VPA", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 5, f_v_txt(v5, en5), text_color = f_v_col(v5, en5), text_size = size.tiny)
+    table.cell(hud, 2, 5, "量比 " + str.tostring(volRatio, "0.00") + "x", text_color = volRatio >= 1.5 ? color.yellow : color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 5, "压力 " + str.tostring(vPress, "0.0"), text_color = vPress >= 25 ? color.lime : (vPress <= -25 ? color.red : color.silver), text_size = size.tiny)
 
-    // Row 6: Total Votes & Weighted Score
-    table.cell(dash, 0, 6, "赞成票 (多 / 空)", text_color = color.aqua, bgcolor = color.new(color.black, 30), text_size = size.small)
-    table.cell(dash, 1, 6, str.tostring(bullVotes) + " / " + str.tostring(bearVotes) + " (共" + str.tostring(activeCnt) + ")", text_color = color.white, bgcolor = color.new(color.black, 30), text_size = size.small)
-    table.cell(dash, 2, 6, "总分 " + str.tostring(netScore, "#.1"), text_color = netScore > 0 ? color.lime : (netScore < 0 ? color.red : color.silver), bgcolor = color.new(color.black, 30), text_size = size.small)
-    table.cell(dash, 3, 6, voteMode == "Count (赞成票数)" ? ("门槛>=" + str.tostring(minVotes)) : ("权重>=" + str.tostring(minWeight, "#.1")), text_color = color.orange, bgcolor = color.new(color.black, 30), text_size = size.small)
+    string kEv = kStall ? "⚠放量滞涨" : (kBoxDn ? "BOX↓破位" : (kTlDn ? "TL↓破位" : (kBoxUp ? "BOX↑突破" : (kTlUp ? "TL↑突破" : (kStopV ? "★放量止跌" : (kBoxAct ? "箱体整理" : "监控中"))))))
+    table.cell(hud, 0, 6, "6. 趋势线/箱体/滞涨", text_color = color.white, text_size = size.tiny)
+    table.cell(hud, 1, 6, f_v_txt(liveV6, en6), text_color = f_v_col(liveV6, en6), text_size = size.tiny)
+    table.cell(hud, 2, 6, kEv, text_color = (kStall or kBoxDn or kTlDn) ? color.orange : (kBoxUp or kTlUp or kStopV ? color.aqua : color.silver), text_size = size.tiny)
+    table.cell(hud, 3, 6, kBoxAct ? (str.tostring(kBoxBot, "0.0") + "~" + str.tostring(kBoxTop, "0.0")) : "-", text_color = color.silver, text_size = size.tiny)
 
-    // Row 7: Consensus Posture & Reference Stop
-    float stopDistPct = close > eps ? math.abs(close - refStopDisplay) / close * 100.0 : 0.0
-    table.cell(dash, 0, 7, "总控结论", text_color = color.white, bgcolor = color.new(color.black, 20), text_size = size.small)
-    table.cell(dash, 1, 7, bannerTxt, text_color = bannerCol, bgcolor = color.new(color.black, 20), text_size = size.small)
-    table.cell(dash, 2, 7, "参考止损", text_color = color.yellow, bgcolor = color.new(color.black, 20), text_size = size.small)
-    table.cell(dash, 3, 7, str.tostring(refStopDisplay, format.mintick) + " (" + str.tostring(stopDistPct, "#.2") + "%)", text_color = color.yellow, bgcolor = color.new(color.black, 20), text_size = size.small)
+    table.cell(hud, 0, 7, "大势过滤 (EMA200)", text_color = color.silver, text_size = size.tiny)
+    table.cell(hud, 1, 7, regBull ? "偏多区" : (regBear ? "偏空区" : "震荡过渡"), text_color = regBull ? color.lime : (regBear ? color.red : color.yellow), text_size = size.tiny)
+    table.cell(hud, 2, 7, "滞涨拦截", text_color = color.silver, text_size = size.tiny)
+    table.cell(hud, 3, 7, (vetoStall and (kStall or kStallAgo <= 2)) ? "⚠已拦截追多" : "正常放行", text_color = (vetoStall and (kStall or kStallAgo <= 2)) ? color.orange : color.lime, text_size = size.tiny)
 
-    // Row 8: Cooldown & Anti-Repaint Status
-    int barsSinceSig = consState == 1 ? (bar_index - lastBuyBar) : (consState == -1 ? (bar_index - lastSellBar) : 0)
-    table.cell(dash, 0, 8, "防重绘 / 冷却", text_color = color.silver, text_size = size.tiny)
-    table.cell(dash, 1, 8, "BarClose Only", text_color = color.teal, text_size = size.tiny)
-    table.cell(dash, 2, 8, "冷却=" + str.tostring(cooldown) + "根", text_color = color.silver, text_size = size.tiny)
-    table.cell(dash, 3, 8, consState != 0 ? ("已持" + str.tostring(barsSinceSig) + "根") : "就绪", text_color = color.aqua, text_size = size.tiny)
-
-// ── 9. Unified Dynamic Structured JSON alert() (Stage 5) ────────────────────
-f_build_voters_json(int _targetDir, bool _e1, int _v1, bool _e2, int _v2, bool _e3, int _v3, bool _e4, int _v4, bool _e5, int _v5) =>
-    string _arr = "["
-    bool _first = true
-    if _e1 and _v1 == _targetDir
-        _arr += "\"turtle_donchian\""
-        _first := false
-    if _e2 and _v2 == _targetDir
-        _arr += (_first ? "" : ",") + "\"minervini_vcp\""
-        _first := false
-    if _e3 and _v3 == _targetDir
-        _arr += (_first ? "" : ",") + "\"sperandeo_123_2b\""
-        _first := false
-    if _e4 and _v4 == _targetDir
-        _arr += (_first ? "" : ",") + "\"bollinger_stat\""
-        _first := false
-    if _e5 and _v5 == _targetDir
-        _arr += (_first ? "" : ",") + "\"coulling_vpa\""
-        _first := false
-    _arr + "]"
-
-if enJsonAlrt and (confirmedBuy or confirmedSell)
-    bool   isBuyAlert  = confirmedBuy
-    string dirStr      = isBuyAlert ? "BUY" : "SELL"
-    string optBias     = isBuyAlert ? "CALL_OR_LONG" : "PUT_OR_SHORT"
-    int    agreeCnt    = isBuyAlert ? bullVotes : bearVotes
-    float  agreeWt     = isBuyAlert ? bullWeight : bearWeight
-    float  stopPx      = isBuyAlert ? nz(consStopL, dynStopL) : nz(consStopS, dynStopS)
-    float  stopDistP   = close > eps ? math.abs(close - stopPx) / close * 100.0 : 0.0
-    string votersJson  = f_build_voters_json(isBuyAlert ? 1 : -1, en1, v1, en2, v2, en3, v3, en4, v4, en5, v5)
-    string trigTimeUtc = str.format_time(time_close, "yyyy-MM-dd'T'HH:mm:ss'Z'", "UTC")
-    string secEsc      = str.replace_all(str.replace_all(alrtSecret, "\\", "\\\\"), "\"", "\\\"")
-    string payload     = "{\"event\":\"MASTER_CONSENSUS\",\"secret\":\"" + secEsc + "\",\"symbol\":\"" + syminfo.tickerid + "\",\"ticker\":\"" + syminfo.ticker + "\",\"timeframe\":\"" + timeframe.period + "\",\"trigger_time_utc\":\"" + trigTimeUtc + "\",\"direction\":\"" + dirStr + "\",\"option_bias\":\"" + optBias + "\",\"price\":" + str.tostring(close, "0.00") + ",\"votes\":" + str.tostring(agreeCnt) + ",\"active_schools\":" + str.tostring(activeCnt) + ",\"weighted_votes\":" + str.tostring(agreeWt, "0.00") + ",\"net_score\":" + str.tostring(netScore, "0.0") + ",\"agreeing_schools\":" + votersJson + ",\"stop_loss\":" + str.tostring(stopPx, "0.00") + ",\"stop_distance_pct\":" + str.tostring(stopDistP, "0.00") + ",\"vote_mode\":\"" + (voteMode == "Count (赞成票数)" ? "COUNT" : "WEIGHTED") + "\"}"
-    alert(payload, alert.freq_once_per_bar_close)
-
-alertcondition(confirmedBuy, "Master Consensus BUY", "Master Consensus BUY on {{ticker}} ({{interval}}) at {{close}}")
-alertcondition(confirmedSell, "Master Consensus SELL", "Master Consensus SELL on {{ticker}} ({{interval}}) at {{close}}")
+    string stStr = consState == 1 ? "持有共识多 (Call)" : (consState == -1 ? "持有共识空 (Put)" : "等待共振")
+    float  refSL = consState == 1 ? consStopL : (consState == -1 ? consStopS : na)
+    table.cell(hud, 0, 8, "当前总控姿态", text_color = color.white, bgcolor = color.new(#0f172a, 0), text_size = size.small)
+    table.cell(hud, 1, 8, stStr, text_color = consState == 1 ? color.lime : (consState == -1 ? color.red : color.silver), bgcolor = color.new(#0f172a, 0), text_size = size.small)
+    table.cell(hud, 2, 8, "参考止损", text_color = color.silver, bgcolor = color.new(#0f172a, 0), text_size = size.small)
+    table.cell(hud, 3, 8, not na(refSL) ? str.tostring(refSL, "0.00") : "-", text_color = color.yellow, bgcolor = color.new(#0f172a, 0), text_size = size.small)

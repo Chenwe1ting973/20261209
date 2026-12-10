@@ -1,24 +1,22 @@
-# 五流派多数共识量化交易系统（TradingView + Wickline）
+# 六流派实时多数共识量化交易系统 V2.5（TradingView + Wickline）
 
-基于五部交易经典原著构建的**低相关性、防重绘、多空双向**多数表决共识量化体系，覆盖「原书规则提取 → 标准化 Skill 规范 → 单流派 Pine Script v6 指标与回测 → 多数共识总控引擎 → TradingView 动态 JSON 警报 / 多渠道 Webhook 转发 / Wickline 原生 JS 脚本」。
+基于五部交易经典原著 + 实战盘口结构体系构建的**低相关性、双轨实时（视觉实时刷新 + 信号收盘防重绘）、多空双向**多数表决共识量化体系。
 
 ---
 
-## 一、核心流派与正交架构
+## 一、六大核心流派与正交架构（V2.0.0）
 
-| 编号 | 原著来源 | 底层正交因子 | Skill 规范文档 |
+| 编号 | 来源 | 底层正交因子 | Skill 规范文档 |
 | :---: | :--- | :--- | :--- |
-| **1** | 《海龟交易法则》（Curtis M. Faith） | 唐奇安通道极值突破（20/55）+ ATR(20) 止损 | [turtle_donchian_trend](skills/turtle_donchian_trend/SKILL.md) |
-| **2** | 《股票魔法师》（Mark Minervini） | Stage 2/4 均线架构 + VCP 波动递减收缩与枢轴突破 | [minervini_vcp_sepa](skills/minervini_vcp_sepa/SKILL.md) |
-| **3** | 《专业投机原理》（Victor Sperandeo） | 价格行为波段结构反转（1-2-3 法则 + 2B 假突破） | [sperandeo_123_2b](skills/sperandeo_123_2b/SKILL.md) |
-| **4** | 《布林线（珍藏版）》（John Bollinger） | 统计分布相对位置 `%b` + W 底 / M 顶背离拦截（RSI 确认） | [bollinger_stat_regime](skills/bollinger_stat_regime/SKILL.md) |
-| **5** | 《量价分析》（Anna Coulling） | 威科夫投入产出微观结构（VPA 确认/异常与突破验真） | [coulling_vpa_effort](skills/coulling_vpa_effort/SKILL.md) |
+| **1** | 《海龟交易法则》 | 唐奇安通道突破 + 55中轨过滤 + 盈利激活 2.2N 吊灯追踪 | [turtle_donchian_trend](skills/turtle_donchian_trend/SKILL.md) |
+| **2** | 《股票魔法师》 | Stage 2/4 均线架构（日内自动映射）+ 6棒蓄势 VCP + EMA21 回踩 | [minervini_vcp_sepa](skills/minervini_vcp_sepa/SKILL.md) |
+| **3** | 《专业投机原理》 | ATR 显著波段枢轴 + 1-2-3 / BOS 结构延续 + 严苛 2B | [sperandeo_123_2b](skills/sperandeo_123_2b/SKILL.md) |
+| **4** | 《布林线（珍藏版）》 | `%b` 统计分布 + 中轨回踩买点 + 严苛背离 + 死水压缩降噪 | [bollinger_stat_regime](skills/bollinger_stat_regime/SKILL.md) |
+| **5** | 《量价分析》 | 威科夫连续量价推力 + 无抛压（No Supply）锁票 + 5柱支点 | [coulling_vpa_effort](skills/coulling_vpa_effort/SKILL.md) |
+| **6** | 实战盘口结构体系 | **实时自动趋势线 + 动态盘整箱体图 + 突破/破位 + 实时放量滞涨/止跌** | [structure_box_trendline_stall](skills/structure_box_trendline_stall/SKILL.md) |
 
-- **默认适用标的与周期**：美股与美股期权（正股信号驱动 Call/Put），`5m / 1h / 1D`，多空双向。
-- **默认共识阈值**：5 个流派中至少 `>= 3/5` 同向赞成触发信号（面板支持按权重、阈值与冷却期动态调节）。
-- **硬性防重绘约束**：
-  - TradingView Pine Script v6 全部信号严格限定在 `barstate.isconfirmed` 后生效，所有 `request.security()` 显式关闭未来函数（`lookahead = barmerge.lookahead_off`）；
-  - Wickline JS 严格仅评估至 `n - 2`（最近一根已收盘 K 线）。
+- **默认风控升级（V2.5）**：`EMA200` 顺大势自动多空过滤 + 高位放量滞涨一票拦截做多 + `Average` 均衡止损（初始呼吸空间 `>= 1.4 ATR`）+ 浮盈 `1.2R` 启动保本追踪 + `2.5R` 目标止盈。
+- **双轨实时机制**：趋势线、箱体、右上角 HUD 看板现价与盘中放量滞涨/破位预警**逐 Tick 实时刷新**；正式买卖箭头与回测严格遵循收盘确认（零重绘）。
 
 ---
 
