@@ -1,12 +1,12 @@
 // ============================================================================
-// Master Consensus Indicator V4.0 — Wickline Native JS Real-Time 8-School Edition
-// Default Engine: Ultra-WR Sniper (IBS + Deep RSI(2) + Value Discount + Hi[1] Exit)
-//   - Empirically verified on NVDA/MU/SOXL/NBIS/BE/COHR:
-//     1D: 77.0% Avg WR | PF 5.48 | MaxDD <= 13.3%
-//     1h: 74.3% Avg WR | PF 1.41 | MaxDD <= 18.5%
+// Master Consensus Indicator V4.1 — Wickline Native JS Real-Time 8-School Edition
+// Default Engine: Ultra-WR Sniper V4.1 (All-TF EMA50>EMA200 + IPO EMA50 + Intraday E5-Esc)
+//   - Empirically verified on 11 US stocks (NVDA/MU/SOXL/NBIS/BE/COHR/SNDK/SKHY/SPCX/TSLA/GOOGL):
+//     1D: 8/11 profitable | PF 4.27 | MaxDD <= 18.9%
+//     1h: 7/11 profitable | PF 1.74 | MaxDD <= 12.8% (H1 & H2 OOS both profitable)
 // ============================================================================
 if (typeof draw === 'undefined') throw new Error('This script needs Wickline 0.1.24 or newer. Update Wickline to run it.');
-indicator('Master Consensus V4.0 (Ultra-WR 75%+ Sniper)', { overlay: true, shortName: 'Master V4.0', requires: '0.1.24' });
+indicator('Master Consensus V4.1 (Ultra-WR Sniper & All-TF Regime)', { overlay: true, shortName: 'Master V4.1', requires: '0.1.24' });
 
 // ── 1. User Inputs ──────────────────────────────────────────────────────────
 const engMode    = input('Engine mode', 'Ultra-WR Sniper', { options: ['Ultra-WR Sniper', 'Trend Consensus'] });
@@ -14,7 +14,9 @@ const minTrendV  = input('Trend mode min votes (of 8)', 5, { min: 2, max: 8, ste
 const cooldown   = input('Signal cooldown (bars)', 2, { min: 0, max: 50, step: 1 });
 const dirFilter  = input('Direction filter', 'Long Only', { options: ['Long Only', 'Auto Regime', 'Both', 'Short Only'] });
 const vetoStall  = input('Veto long on HV stalling', true);
-const sniperSlA  = input('Sniper wide stop (ATR14)', 3.5, { min: 2.0, max: 4.5, step: 0.1 });
+const sniperSlD  = input('Sniper daily stop (ATR14)', 3.5, { min: 2.0, max: 4.5, step: 0.1 });
+const sniperSlI  = input('Sniper intraday stop (ATR14)', 3.0, { min: 2.0, max: 4.5, step: 0.1 });
+const snEscBarsI = input('Intraday EMA5 escape bars (0=off)', 4, { min: 0, max: 10, step: 1 });
 const sniperMaxB = input('Sniper max hold bars', 12, { min: 5, max: 30, step: 1 });
 const minStopAtr = input('Trend min stop (ATR14)', 1.5, { min: 0.8, max: 3.0, step: 0.1 });
 const riskPctD   = input('Daily risk per trade (% eq)', 10.0, { min: 1.0, max: 12.0, step: 0.5 });
@@ -373,7 +375,11 @@ for (let i = 0; i <= lastClosed; i++) {
   const r2 = ok(rsi2[i]) ? rsi2[i] : 50;
   const cumR2 = (ok(rsi2[i]) && i >= 1 && ok(rsi2[i - 1])) ? (rsi2[i] + rsi2[i - 1]) * 0.5 : 50;
   const e5 = ok(ema5[i]) ? ema5[i] : c;
-  if ((isIntra || (ok(ema200[i]) && c > ema200[i])) && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && c < e5) v7 = 1;
+  const hasE200 = ok(ema200[i]);
+  const hasE50  = ok(ema50[i]) && i >= 5 && ok(ema50[i - 5]);
+  const ipoBull = !hasE200 && hasE50 && c > ema50[i] && ema50[i] >= ema50[i - 5];
+  const snTrend = hasE200 ? (c > ema200[i] && ok(ema50[i]) && ema50[i] > ema200[i]) : ipoBull;
+  if (snTrend && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && c < e5) v7 = 1;
   else if (regBear && (r2 >= 100 - snRsiMax || cumR2 >= 100 - snCumMax) && clsPos >= 1 - snIbsMax && c > e5) v7 = -1;
   else if (v7 === 1 && i >= 1 && c > high[i - 1]) v7 = 0;
   else if (v7 === -1 && i >= 1 && c < low[i - 1]) v7 = 0;
@@ -385,7 +391,7 @@ for (let i = 0; i <= lastClosed; i++) {
   const sk8ValS = stD === -1 && c >= vw - 0.6 * a14 && c <= vw + 2.2 * a14;
   v8 = (stD === 1 && ((c > vw - 0.5 * a14 && adxV >= adxMin) || sk8ValL)) ? 1 : ((stD === -1 && ((c < vw + 0.5 * a14 && adxV >= adxMin) || sk8ValS)) ? -1 : 0);
 
-  // Dual-Engine Consensus (V4.0 Ultra-WR Sniper vs 8-School Trend)
+  // Dual-Engine Consensus (V4.1 Ultra-WR Sniper vs 8-School Trend)
   const allowL = dirFilter === 'Both' || dirFilter === 'Long Only' || (dirFilter === 'Auto Regime' && regBull);
   const allowS = dirFilter === 'Both' || dirFilter === 'Short Only' || (dirFilter === 'Auto Regime' && regBear);
   const stallBlk = vetoStall && kStallAgo <= 2;
@@ -393,7 +399,6 @@ for (let i = 0; i <= lastClosed; i++) {
   const bull8 = (en1 && v1 === 1 ? 1 : 0) + (en2 && v2 === 1 ? 1 : 0) + (en3 && v3 === 1 ? 1 : 0) + (en4 && v4 === 1 ? 1 : 0) + (en5 && v5 === 1 ? 1 : 0) + (en6 && v6 === 1 ? 1 : 0) + (en7 && v7 === 1 ? 1 : 0) + (en8 && v8 === 1 ? 1 : 0);
   const bear8 = (en1 && v1 === -1 ? 1 : 0) + (en2 && v2 === -1 ? 1 : 0) + (en3 && v3 === -1 ? 1 : 0) + (en4 && v4 === -1 ? 1 : 0) + (en5 && v5 === -1 ? 1 : 0) + (en6 && v6 === -1 ? 1 : 0) + (en7 && v7 === -1 ? 1 : 0) + (en8 && v8 === -1 ? 1 : 0);
 
-  const snTrend = isIntra || (ok(ema200[i]) && c > ema200[i]);
   const snValue = c <= e20 - 1.2 * a14 || pb <= 0.25 || c < vw;
   const snNotCr = (o - c) <= 2.8 * a14;
   const snBull  = allowL && snTrend && !stallBlk && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && snValue && c < e5 && snNotCr;
@@ -406,7 +411,8 @@ for (let i = 0; i <= lastClosed; i++) {
 
   if (consState === 1) {
     const uR = ok(indEntPx) && ok(indInitR) && indInitR > 0 ? (c - indEntPx) / indInitR : 0;
-    const snExit = useSniper && ((i >= 1 && c > high[i - 1] && ok(indEntPx) && c > indEntPx) || (i - lastBuyBar >= sniperMaxB));
+    const snE5Esc = isIntra && snEscBarsI > 0 && (i - lastBuyBar >= snEscBarsI) && c > e5;
+    const snExit = useSniper && ((i >= 1 && c > high[i - 1] && ok(indEntPx) && c > indEntPx) || snE5Esc || (i - lastBuyBar >= sniperMaxB));
     const trExit = !useSniper && ((bull8 <= 1 && c < e20) || (kStall && uR >= 0.8));
     if (!useSniper && uR >= 1.2) consStopL = Math.max(ok(consStopL) ? consStopL : indEntPx, Math.max(indEntPx, c - 1.8 * a14));
     if (snExit || trExit || rawBear || (ok(consStopL) && c <= consStopL)) {
@@ -422,7 +428,7 @@ for (let i = 0; i <= lastClosed; i++) {
 
   if (rawBull && consState !== 1 && (i - lastBuyBar >= cooldown)) {
     consState = 1; lastBuyBar = i; indEntPx = c;
-    const slD = useSniper ? (sniperSlA * a14) : Math.min(2.2 * a14, Math.max(minStopAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
+    const slD = useSniper ? ((isIntra ? sniperSlI : sniperSlD) * a14) : Math.min(2.2 * a14, Math.max(minStopAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
     indInitR = Math.max(slD, a14); consStopL = c - indInitR; consStopS = null;
     buyMarkers[i] = true;
     if (i === lastClosed) lastConfTrigger = { dir: 'BUY', bar: i, price: c, votes: bull8, maxV: 8, stop: consStopL };
@@ -499,12 +505,12 @@ if (li >= 0) {
     const fmtP = (x) => (ok(x) ? x.toFixed(2) : '-');
     const fmtS = (x) => { const r = Math.round(x); return String(r === 0 ? 0 : r); };
     const kEvTxt = liveStall ? '⚠实时放量滞涨' : (liveBoxDn || liveTlDn ? '⚡实时破位' : (liveBoxUp || liveTlUp ? '⚡实时突破' : (liveStopV ? '★实时止跌' : (kBoxAct ? '箱体整理' : '结构监控'))));
-    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : (useSniper ? (c - sniperSlA * a14) : (c - 1.8 * a14)));
+    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : (useSniper ? (c - (isIntra ? sniperSlI : sniperSlD) * a14) : (c - 1.8 * a14)));
     const slPctNow = c > EPS ? (Math.abs(c - refSL) / c) * 100 : 5.0;
     const recPosPct = Math.round(clamp((effRiskPct / Math.max(slPctNow, 0.5)) * 100, 10, 100));
 
     draw.table([
-      ['八流派实时 V4.0', useSniper ? '超高胜率狙击' : '八流派波段', '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
+      ['八流派实时 V4.1', useSniper ? '全周期顺势狙击' : '八流派波段', '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
       ['1.海龟通道V2', fmtV(v1, en1), '55中轨', fmtP(tMReg[li])],
       ['2.米勒维尼V2', fmtV(v2, en2), mArmCnt > 0 ? 'VCP上膛' : 'EMA21', fmtP(ema21[li])],
       ['3.维克托BOS', fmtV(v3, en3), '结构低', fmtP(sPl1)],

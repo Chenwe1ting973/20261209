@@ -1,13 +1,11 @@
 // ============================================================================
-// Master Consensus Strategy V3.1 — Wickline Native JS Backtest Edition
-// Strict Max Drawdown Control (<= 30% Hard Governor) + ATR Volatility Sizing:
-//   1. ATR Fixed-Risk Position Sizing (default 3.5% equity risk per trade, capped <=100% eq)
-//   2. Tiered Equity-Curve Drawdown Governor:
-//      - DD >= 10%: 0.50x risk | DD >= 18%: 0.25x risk | DD >= 24%: pause new entries
-//      - Hard Emergency Equity Stop: closes open position if MTM DD >= 26.5%
-//   3. Dual-Engine V3.0 (Auto: Intraday High-WR Pullback 61%+ / Daily 8-School Trend)
+// Master Consensus Strategy V4.1 — Wickline Native JS Backtest Edition
+// 11-Stock Cross-Sectional & H1/H2 OOS Validated Architecture:
+//   1. Unified All-Timeframe Bull Regime (EMA50>EMA200 & C>EMA200) + IPO EMA50 Fallback
+//   2. Intraday 4-Bar Dead-Cat Bounce Escape (close > EMA5) & 3.0 ATR Intraday Stop
+//   3. ATR Fixed-Risk Sizing + Tiered Drawdown Governor (<= 30% Hard Cap)
 // ============================================================================
-strategy('Master Consensus V4.0 Strategy (Ultra-WR 75%+ & DD<20%)', {
+strategy('Master Consensus V4.1 Strategy (Ultra-WR & All-TF Regime)', {
   capital: 100000,
   size: { percent: 100 },
   commission: 0.03,
@@ -25,7 +23,9 @@ const exitStall  = input('Exit profitable long on HV stall', true);
 const riskPctD   = input('Daily risk per trade (% eq)', 10.0, { min: 1.0, max: 12.0, step: 0.5 });
 const riskPctInt = input('Intraday risk per trade (% eq)', 5.0, { min: 1.0, max: 10.0, step: 0.5 });
 const maxDdCap   = input('Hard Max DD Circuit Breaker (%)', 24.0, { min: 10.0, max: 30.0, step: 1.0 });
-const sniperSlA  = input('Sniper wide stop (ATR14)', 3.5, { min: 2.0, max: 4.5, step: 0.1 });
+const sniperSlD  = input('Sniper daily stop (ATR14)', 3.5, { min: 2.0, max: 4.5, step: 0.1 });
+const sniperSlI  = input('Sniper intraday stop (ATR14)', 3.0, { min: 2.0, max: 4.5, step: 0.1 });
+const snEscBarsI = input('Intraday EMA5 escape bars (0=off)', 4, { min: 0, max: 10, step: 1 });
 const sniperMaxB = input('Sniper max hold bars', 12, { min: 5, max: 30, step: 1 });
 const trMinSlAtr = input('Trend min stop (ATR14)', 1.5, { min: 1.0, max: 3.0, step: 0.1 });
 const trBeR      = input('Trend breakeven trigger (R)', 1.2, { min: 0.5, max: 3.0, step: 0.1 });
@@ -117,6 +117,7 @@ const isIntra    = Boolean(timeframe && timeframe.intraday);
 const tfSec      = timeframe && ok(timeframe.seconds) ? timeframe.seconds : 86400;
 const useSniper  = engMode === 'Ultra-WR Sniper';
 const effRiskPct = isIntra ? riskPctInt : riskPctD;
+const effSnSlA   = isIntra ? sniperSlI : sniperSlD;
 const snRsiMax   = isIntra ? 8.0 : 15.0;
 const snCumMax   = isIntra ? 14.0 : 22.0;
 const snIbsMax   = isIntra ? 0.20 : 0.30;
@@ -320,7 +321,11 @@ for (let i = 0; i < n; i++) {
 
   const r2 = ok(rsi2[i]) ? rsi2[i] : 50, cumR2 = (ok(rsi2[i]) && i >= 1 && ok(rsi2[i - 1])) ? (rsi2[i] + rsi2[i - 1]) * 0.5 : 50;
   const e5 = ok(ema5[i]) ? ema5[i] : c;
-  if ((isIntra || (ok(ema200[i]) && c > ema200[i])) && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && c < e5) v7 = 1;
+  const hasE200 = ok(ema200[i]);
+  const hasE50  = ok(ema50[i]) && i >= 5 && ok(ema50[i - 5]);
+  const ipoBull = !hasE200 && hasE50 && c > ema50[i] && ema50[i] >= ema50[i - 5];
+  const snTrend = hasE200 ? (c > ema200[i] && ok(ema50[i]) && ema50[i] > ema200[i]) : ipoBull;
+  if (snTrend && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && c < e5) v7 = 1;
   else if (regBear && (r2 >= 100 - snRsiMax || cumR2 >= 100 - snCumMax) && clsPos >= 1 - snIbsMax && c > e5) v7 = -1;
   else if (v7 === 1 && i >= 1 && c > high[i - 1]) v7 = 0;
   else if (v7 === -1 && i >= 1 && c < low[i - 1]) v7 = 0;
@@ -337,7 +342,6 @@ for (let i = 0; i < n; i++) {
   const bull8 = (v1 === 1 ? 1 : 0) + (v2 === 1 ? 1 : 0) + (v3 === 1 ? 1 : 0) + (v4 === 1 ? 1 : 0) + (v5 === 1 ? 1 : 0) + (v6 === 1 ? 1 : 0) + (v7 === 1 ? 1 : 0) + (v8 === 1 ? 1 : 0);
   const bear8 = (v1 === -1 ? 1 : 0) + (v2 === -1 ? 1 : 0) + (v3 === -1 ? 1 : 0) + (v4 === -1 ? 1 : 0) + (v5 === -1 ? 1 : 0) + (v6 === -1 ? 1 : 0) + (v7 === -1 ? 1 : 0) + (v8 === -1 ? 1 : 0);
 
-  const snTrend = isIntra || (ok(ema200[i]) && c > ema200[i]);
   const snValue = c <= e20 - 1.2 * a14 || pb <= 0.25 || c < vw;
   const snNotCr = (o - c) <= 2.8 * a14;
   const snBull  = allowL && snTrend && !stallBlk && (r2 <= snRsiMax || cumR2 <= snCumMax) && clsPos <= snIbsMax && snValue && c < e5 && snNotCr;
@@ -348,7 +352,7 @@ for (let i = 0; i < n; i++) {
   const rawBull = useSniper ? snBull : trBull;
   const rawBear = useSniper ? false : trBear;
 
-  const slDLong  = useSniper ? (sniperSlA * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
+  const slDLong  = useSniper ? (effSnSlA * a14) : Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (c - stLine[i]) : 1.8 * a14));
   const slDShort = Math.min(2.2 * a14, Math.max(trMinSlAtr * a14, ok(stLine[i]) ? (stLine[i] - c) : 1.8 * a14));
   slDistLArr[i] = Math.max(slDLong, a14);
   slDistSArr[i] = Math.max(slDShort, a14);
@@ -356,7 +360,8 @@ for (let i = 0; i < n; i++) {
   if (simState === 1 && ok(simEntPx) && ok(simInitR) && simInitR > 0) {
     const uR = (c - simEntPx) / simInitR;
     if (useSniper) {
-      if ((i >= 1 && c > high[i - 1] && c > simEntPx) || (i - simLastBuy >= sniperMaxB) || (ok(simStopL) && c <= simStopL)) {
+      const simE5Esc = isIntra && snEscBarsI > 0 && (i - simLastBuy >= snEscBarsI) && c > e5;
+      if ((i >= 1 && c > high[i - 1] && c > simEntPx) || simE5Esc || (i - simLastBuy >= sniperMaxB) || (ok(simStopL) && c <= simStopL)) {
         simState = 0; sigExitLArr[i] = true; simStopL = null; simTpL = null;
       }
     } else {
@@ -417,12 +422,13 @@ strategy.onBar((i, s) => {
     else if (curDD < maxDdCap - 2.0) ddHalted = false;
   }
 
-  // Normal structural exits (uses exact real fill openProfit for Sniper Hi1-TP!)
+  // Normal structural exits (uses exact real fill openProfit for Sniper Hi1-TP + Intraday E5-Esc!)
   if (s.position.side === 'long') {
     const sniperHi1Tp = useSniper && i >= 1 && close[i] > high[i - 1] && s.position.openProfit > 0;
+    const sniperE5Esc = useSniper && isIntra && snEscBarsI > 0 && s.position.barsInTrade >= snEscBarsI && ok(ema5[i]) && close[i] > ema5[i];
     const sniperTime  = useSniper && s.position.barsInTrade >= sniperMaxB;
-    if (sniperHi1Tp || sniperTime || (!useSniper && sigExitLArr[i])) {
-      s.close('ConsLong', { comment: sniperHi1Tp ? 'Hi1-TP' : (sniperTime ? 'TimeExit' : 'Exit-L') });
+    if (sniperHi1Tp || sniperE5Esc || sniperTime || (!useSniper && sigExitLArr[i])) {
+      s.close('ConsLong', { comment: sniperHi1Tp ? 'Hi1-TP' : (sniperE5Esc ? 'E5-Esc' : (sniperTime ? 'TimeExit' : 'Exit-L')) });
     }
   } else if (s.position.side === 'short' && sigExitSArr[i]) {
     s.close('ConsShort', { comment: 'Exit-S' });

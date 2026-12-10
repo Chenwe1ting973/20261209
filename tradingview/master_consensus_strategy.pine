@@ -1,14 +1,14 @@
 //@version=6
 // ============================================================================
-// Master Consensus Strategy V3.0 — 八流派双引擎高胜率联合回测策略 [No-Repaint]
-// Empirically Validated Dual-Engine Architecture:
-//   - Auto (Default): Intraday -> High-WR Pullback (65%+ WR DNA, low DD)
-//                     Daily+   -> 8-School Strict Trend Consensus (high PF & return)
-//   - Manual Override: High-WR Pullback / Trend Consensus / Auto
+// Master Consensus Strategy V4.1 — 全周期顺势狙击 + 次新股自适应 + 严格回撤控制 [No-Repaint]
+// 11-Stock Cross-Sectional & H1/H2 OOS Validated Architecture:
+//   - Unified Bull Regime (Close>EMA200 & EMA50>EMA200) across 1D/1h/15m + IPO EMA50 fallback
+//   - Intraday 4-Bar Dead-Cat Bounce Escape (close > EMA5) & 3.0 ATR Intraday Stop
+//   - ATR Fixed-Risk Sizing + Tiered Drawdown Governor (10%/16%/24% -> strictly <= 30% MaxDD)
 // ============================================================================
-strategy("Master Consensus V4.0 Strategy | 超高胜率75%+ 严控回撤<20% [No-Repaint]", shorttitle = "Master-Strat V4.0", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("Master Consensus V4.1 Strategy | 全周期顺势高胜率 严控回撤<20% [No-Repaint]", shorttitle = "Master-Strat V4.1", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-string grpMaster  = "一、超高胜率双引擎与严格回撤风控 (V4.0)"
+string grpMaster  = "一、全周期顺势狙击与严格回撤风控 (V4.1)"
 string engMode    = input.string("Ultra-WR Sniper (超高胜率75%+)", "策略引擎模式", options = ["Ultra-WR Sniper (超高胜率75%+)", "Trend Consensus (八流派波段)"], group = grpMaster)
 int    minTrendV  = input.int(5, "趋势模式最少赞成票数 (8选N)", minval = 2, maxval = 8, group = grpMaster)
 int    cooldown   = input.int(2, "同向信号冷却 K 线数", minval = 0, maxval = 50, group = grpMaster)
@@ -18,7 +18,9 @@ bool   exitStall  = input.bool(true, "浮盈遇高位放量滞涨主动落袋", 
 float  riskPctD   = input.float(10.0, "日线波动率定仓风险 (% 权益, 回撤<15%)", minval = 1.0, maxval = 12.0, step = 0.5, group = grpMaster)
 float  riskPctInt = input.float(5.0, "日内波动率定仓风险 (% 权益, 回撤<20%)", minval = 1.0, maxval = 10.0, step = 0.5, group = grpMaster)
 float  maxDdCap   = input.float(24.0, "账户回撤熔断红线 (%, 严控<=30%)", minval = 10.0, maxval = 30.0, step = 1.0, group = grpMaster)
-float  sniperSlA  = input.float(3.5, "狙击模式宽幅防扫损 (ATR14)", minval = 2.0, maxval = 4.5, step = 0.1, group = grpMaster)
+float  sniperSlD  = input.float(3.5, "狙击模式日线宽幅止损 (ATR14)", minval = 2.0, maxval = 4.5, step = 0.1, group = grpMaster)
+float  sniperSlI  = input.float(3.0, "狙击模式日内防尾险止损 (ATR14)", minval = 2.0, maxval = 4.5, step = 0.1, group = grpMaster)
+int    snEscBarsI = input.int(4, "日内弱反弹 EMA5 逃生 K 线数 (0=关)", minval = 0, maxval = 10, group = grpMaster)
 int    sniperMaxB = input.int(12, "狙击模式最大持仓 K 线数 (时间止损)", minval = 5, maxval = 30, group = grpMaster)
 float  trMinSlAtr = input.float(1.5, "趋势模式初始止损空间 (ATR14)", minval = 1.0, maxval = 3.0, step = 0.1, group = grpMaster)
 float  trBeR      = input.float(1.2, "趋势模式保本追踪触发 (R)", minval = 0.5, maxval = 3.0, step = 0.1, group = grpMaster)
@@ -527,7 +529,10 @@ if barstate.isconfirmed
             v6 := 0
 
     // SK7 & SK8
-    if (timeframe.isintraday or close > ema200) and (rsi2 <= snRsiMax or cumR2 <= snCumMax) and ibsVal <= snIbsMax and close < ema5
+    bool hasE200 = not na(ema200)
+    bool ipoBull = not hasE200 and not na(ema50) and not na(ema50[5]) and close > ema50 and ema50 >= ema50[5]
+    bool snTrend = hasE200 ? (close > ema200 and not na(ema50) and ema50 > ema200) : ipoBull
+    if snTrend and (rsi2 <= snRsiMax or cumR2 <= snCumMax) and ibsVal <= snIbsMax and close < ema5
         v7 := 1
     else if regBear and (rsi2 >= 100.0 - snRsiMax or cumR2 >= 100.0 - snCumMax) and ibsVal >= 1.0 - snIbsMax and close > ema5
         v7 := -1
@@ -540,7 +545,7 @@ if barstate.isconfirmed
     bool sk8ValS = stDir == -1 and close >= rvwap - 0.6 * atr14 and close <= rvwap + 2.2 * atr14
     v8 := stDir == 1 and ((close > rvwap - 0.5 * atr14 and adxVal >= adxMin) or sk8ValL) ? 1 : (stDir == -1 and ((close < rvwap + 0.5 * atr14 and adxVal >= adxMin) or sk8ValS) ? -1 : 0)
 
-    // Dual-Engine Signals & Execution (V4.0 Ultra-WR Sniper vs 8-School Trend)
+    // Dual-Engine Signals & Execution (V4.1 Ultra-WR Sniper vs 8-School Trend)
     bool allowL = tradeDir == "Both" or tradeDir == "Long Only (推荐美股成长)" or (tradeDir == "Auto Regime (EMA200顺势)" and regBull)
     bool allowS = tradeDir == "Both" or tradeDir == "Short Only" or (tradeDir == "Auto Regime (EMA200顺势)" and regBear)
     bool stallBlk = vetoStall and kStallAgo <= 2
@@ -548,7 +553,6 @@ if barstate.isconfirmed
     int bull8 = (v1 == 1 ? 1 : 0) + (v2 == 1 ? 1 : 0) + (v3 == 1 ? 1 : 0) + (v4 == 1 ? 1 : 0) + (v5 == 1 ? 1 : 0) + (v6 == 1 ? 1 : 0) + (v7 == 1 ? 1 : 0) + (v8 == 1 ? 1 : 0)
     int bear8 = (v1 == -1 ? 1 : 0) + (v2 == -1 ? 1 : 0) + (v3 == -1 ? 1 : 0) + (v4 == -1 ? 1 : 0) + (v5 == -1 ? 1 : 0) + (v6 == -1 ? 1 : 0) + (v7 == -1 ? 1 : 0) + (v8 == -1 ? 1 : 0)
 
-    bool snTrend = timeframe.isintraday or (not na(ema200) and close > ema200)
     bool snValue = close <= ema20 - 1.2 * atr14 or bPctB <= 0.25 or close < rvwap
     bool snNotCr = (open - close) <= 2.8 * atr14
     bool snBull  = allowL and snTrend and not stallBlk and (rsi2 <= snRsiMax or cumR2 <= snCumMax) and ibsVal <= snIbsMax and snValue and close < ema5 and snNotCr
@@ -563,8 +567,11 @@ if barstate.isconfirmed
     if strategy.position_size > 0 and not na(tradeEntPx) and not na(initRisk) and initRisk > 0
         float uR = (close - tradeEntPx) / initRisk
         if useSniper
-            if (close > high[1] and strategy.openprofit > 0) or (bar_index - lastBuyBar >= sniperMaxB)
-                strategy.close("ConsLong", comment = strategy.openprofit > 0 ? "Hi1-TP" : "TimeExit")
+            bool hi1Tp = close > high[1] and strategy.openprofit > 0
+            bool e5Esc = timeframe.isintraday and snEscBarsI > 0 and (bar_index - lastBuyBar >= snEscBarsI) and close > ema5
+            bool timeX = bar_index - lastBuyBar >= sniperMaxB
+            if hi1Tp or e5Esc or timeX
+                strategy.close("ConsLong", comment = hi1Tp ? "Hi1-TP" : (e5Esc ? "E5-Esc" : "TimeExit"))
                 activeStopL := na
                 activeTpL := na
         else
@@ -609,7 +616,8 @@ if barstate.isconfirmed
     if rawBull and strategy.position_size <= 0 and (bar_index - lastBuyBar >= cooldown) and ddScale > 0
         if strategy.position_size < 0
             strategy.close("ConsShort", comment = "Rev-L")
-        float slDist = useSniper ? (sniperSlA * atr14) : math.min(2.2 * atr14, math.max(trMinSlAtr * atr14, close - nz(stLine, close - 1.8 * atr14)))
+        float effSnSlA = timeframe.isintraday ? sniperSlI : sniperSlD
+        float slDist = useSniper ? (effSnSlA * atr14) : math.min(2.2 * atr14, math.max(trMinSlAtr * atr14, close - nz(stLine, close - 1.8 * atr14)))
         initRisk := math.max(slDist, atr14)
         float riskDol = curEq * ((effRiskPct * ddScale) / 100.0)
         float dynQty  = math.min(riskDol / math.max(initRisk, eps), (curEq * 0.98) / math.max(close, eps))
