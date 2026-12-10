@@ -6,9 +6,9 @@
 //                     Daily+   -> 8-School Strict Trend Consensus (high PF & return)
 //   - Manual Override: High-WR Pullback / Trend Consensus / Auto
 // ============================================================================
-strategy("Master Consensus V3.0 Strategy | 八流派高胜率双引擎回测 [No-Repaint]", shorttitle = "Master-Strat V3.0", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
+strategy("Master Consensus V3.1 Strategy | 八流派高胜率+严格回撤<=30% [No-Repaint]", shorttitle = "Master-Strat V3.1", overlay = true, initial_capital = 100000, default_qty_type = strategy.percent_of_equity, default_qty_value = 100, commission_type = strategy.commission.percent, commission_value = 0.03, slippage = 1, calc_on_every_tick = false, process_orders_on_close = false)
 
-string grpMaster  = "一、双引擎模式与胜率风控 (V3.0)"
+string grpMaster  = "一、双引擎模式与严格回撤风控 (V3.1)"
 string engMode    = input.string("Auto (周期自适应)", "策略引擎模式", options = ["Auto (周期自适应)", "High-WR Pullback (高胜率回调)", "Trend Consensus (八流派波段)"], group = grpMaster)
 int    minTrendV  = input.int(5, "趋势模式最少赞成票数 (8选N)", minval = 2, maxval = 8, group = grpMaster)
 int    minPbV     = input.int(4, "回调模式最少共振因子 (5选N)", minval = 2, maxval = 5, group = grpMaster)
@@ -16,6 +16,8 @@ int    cooldown   = input.int(3, "同向信号冷却 K 线数", minval = 0, maxv
 string tradeDir   = input.string("Long Only (推荐美股成长)", "交易方向", options = ["Long Only (推荐美股成长)", "Auto Regime (EMA200顺势)", "Both", "Short Only"], group = grpMaster)
 bool   vetoStall  = input.bool(true, "高位放量滞涨拦截新开多单", group = grpMaster)
 bool   exitStall  = input.bool(true, "浮盈遇高位放量滞涨主动落袋", group = grpMaster)
+float  riskPct    = input.float(3.5, "单笔波动率定仓风险 (% 权益)", minval = 0.5, maxval = 10.0, step = 0.25, group = grpMaster)
+float  maxDdCap   = input.float(26.0, "账户回撤熔断红线 (%, 严控<=30%)", minval = 10.0, maxval = 30.0, step = 1.0, group = grpMaster)
 float  pbSlAtr    = input.float(2.5, "高胜率回调止损倍数 (ATR14)", minval = 1.5, maxval = 3.5, step = 0.1, group = grpMaster)
 float  pbTpR      = input.float(1.8, "高胜率回调目标止盈 (R)", minval = 0.8, maxval = 4.0, step = 0.1, group = grpMaster)
 float  pbExitRsi  = input.float(80.0, "高胜率回调均值止盈 RSI(2)", minval = 65.0, maxval = 90.0, step = 1.0, group = grpMaster)
@@ -228,6 +230,9 @@ var float activeStopL = na
 var float activeStopS = na
 var float activeTpL   = na
 var float activeTpS   = na
+var float peakEq      = 100000.0
+var bool  ddHalted    = false
+var int   haltBars    = 0
 
 if barstate.isconfirmed
     // SK1
@@ -577,32 +582,60 @@ if barstate.isconfirmed
             activeStopS := na
             activeTpS := na
 
-    // Entries
-    if rawBull and strategy.position_size <= 0 and (bar_index - lastBuyBar >= cooldown)
+    // Equity-Curve Drawdown Governor (Strictly defends <= 30% Max DD)
+    float curEq = math.max(strategy.equity, 1.0)
+    if curEq > peakEq
+        peakEq := curEq
+        ddHalted := false
+    float curDD = peakEq > eps ? ((peakEq - curEq) / peakEq) * 100.0 : 0.0
+    if curDD >= maxDdCap
+        ddHalted := true
+        haltBars := 15
+        if strategy.position_size != 0
+            strategy.close_all(comment = "DD-Breaker")
+            activeStopL := na
+            activeStopS := na
+            activeTpL := na
+            activeTpS := na
+    if ddHalted
+        if haltBars > 0
+            haltBars -= 1
+        else if curDD < maxDdCap - 2.0
+            ddHalted := false
+    float ddScale = ddHalted ? 0.0 : (curDD >= 18.0 ? 0.25 : (curDD >= 10.0 ? 0.50 : 1.0))
+
+    // Entries with ATR Volatility-Targeted Position Sizing
+    if rawBull and strategy.position_size <= 0 and (bar_index - lastBuyBar >= cooldown) and ddScale > 0
         if strategy.position_size < 0
             strategy.close("ConsShort", comment = "Rev-L")
-        strategy.entry("ConsLong", strategy.long, comment = usePbEngine ? "PB-" + str.tostring(pbVotesL) + "/5" : "TR-" + str.tostring(bull8) + "/8")
-        lastBuyBar := bar_index
-        tradeEntPx := close
         float slDist = usePbEngine ? (pbSlAtr * atr14) : math.min(2.2 * atr14, math.max(trMinSlAtr * atr14, close - nz(stLine, close - 1.8 * atr14)))
         initRisk := math.max(slDist, atr14)
-        activeStopL := close - initRisk
-        float effTpR = usePbEngine ? pbTpR : trTpR
-        activeTpL := effTpR > 0 ? (close + effTpR * initRisk) : na
-        activeStopS := na
-        activeTpS := na
-    else if rawBear and strategy.position_size >= 0 and (bar_index - lastSellBar >= cooldown)
+        float riskDol = curEq * ((riskPct * ddScale) / 100.0)
+        float dynQty  = math.min(riskDol / math.max(initRisk, eps), (curEq * 0.98) / math.max(close, eps))
+        if dynQty > 0
+            strategy.entry("ConsLong", strategy.long, qty = dynQty, comment = usePbEngine ? "PB-" + str.tostring(pbVotesL) + "/5" : "TR-" + str.tostring(bull8) + "/8")
+            lastBuyBar := bar_index
+            tradeEntPx := close
+            activeStopL := close - initRisk
+            float effTpR = usePbEngine ? pbTpR : trTpR
+            activeTpL := effTpR > 0 ? (close + effTpR * initRisk) : na
+            activeStopS := na
+            activeTpS := na
+    else if rawBear and strategy.position_size >= 0 and (bar_index - lastSellBar >= cooldown) and ddScale > 0
         if strategy.position_size > 0
             strategy.close("ConsLong", comment = "Rev-S")
-        strategy.entry("ConsShort", strategy.short, comment = "TR-" + str.tostring(bear8) + "/8")
-        lastSellBar := bar_index
-        tradeEntPx := close
-        float slDistS = math.max(trMinSlAtr * atr14, nz(stLine, close + 2.0 * atr14) - close)
+        float slDistS = math.min(2.2 * atr14, math.max(trMinSlAtr * atr14, nz(stLine, close + 1.8 * atr14) - close))
         initRisk := math.max(slDistS, atr14)
-        activeStopS := close + initRisk
-        activeTpS := trTpR > 0 ? (close - trTpR * initRisk) : na
-        activeStopL := na
-        activeTpL := na
+        float riskDolS = curEq * ((riskPct * ddScale) / 100.0)
+        float dynQtyS  = math.min(riskDolS / math.max(initRisk, eps), (curEq * 0.98) / math.max(close, eps))
+        if dynQtyS > 0
+            strategy.entry("ConsShort", strategy.short, qty = dynQtyS, comment = "TR-" + str.tostring(bear8) + "/8")
+            lastSellBar := bar_index
+            tradeEntPx := close
+            activeStopS := close + initRisk
+            activeTpS := trTpR > 0 ? (close - trTpR * initRisk) : na
+            activeStopL := na
+            activeTpL := na
 
 if strategy.position_size > 0 and not na(activeStopL)
     strategy.exit("SLTP-L", from_entry = "ConsLong", stop = activeStopL, limit = activeTpL)

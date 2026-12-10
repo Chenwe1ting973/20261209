@@ -28,6 +28,7 @@ bool   vetoStall  = input.bool(true, "高位放量滞涨一票拦截做多", gro
 float  pbSlAtr    = input.float(2.5, "高胜率回调止损倍数 (ATR14)", minval = 1.5, maxval = 3.5, step = 0.1, group = grpMaster)
 float  pbExitRsi  = input.float(80.0, "高胜率回调均值止盈 RSI(2)", minval = 65.0, maxval = 90.0, step = 1.0, group = grpMaster)
 float  minStopAtr = input.float(1.4, "趋势模式最小止损空间 (ATR14)", minval = 0.8, maxval = 3.0, step = 0.1, group = grpMaster)
+float  riskPct    = input.float(3.5, "单笔建议风险定仓 (% 权益, 防回撤>30%)", minval = 0.5, maxval = 10.0, step = 0.25, group = grpMaster)
 
 string grpEnable  = "二、八流派开关"
 bool   en1 = input.bool(true, "1. 海龟唐奇安 V2", group = grpEnable)
@@ -815,8 +816,10 @@ if showTable and barstate.islast
     table.cell(hud, 2, 8, "ADX " + str.tostring(adxVal, "0.0"), text_color = adxVal >= adxMin ? color.lime : color.silver, text_size = size.tiny)
     table.cell(hud, 3, 8, "VW " + str.tostring(rvwap, "0.00"), text_color = color.silver, text_size = size.tiny)
 
-    float refSL = consState == 1 ? consStopL : (consState == -1 ? consStopS : na)
-    table.cell(hud, 0, 9, "总控状态", text_color = color.white, bgcolor = color.new(#0f172a, 0), text_size = size.small)
+    float refSL = consState == 1 ? consStopL : (consState == -1 ? consStopS : (usePbEngine ? (close - pbSlAtr * atr14) : (close - 1.8 * atr14)))
+    float slPctNow = close > eps ? math.abs(close - refSL) / close * 100.0 : 5.0
+    float recPosPct = math.min(100.0, math.max(10.0, riskPct / math.max(slPctNow, 0.5) * 100.0))
+    table.cell(hud, 0, 9, "总控/定仓", text_color = color.white, bgcolor = color.new(#0f172a, 0), text_size = size.small)
     table.cell(hud, 1, 9, consState == 1 ? "持多 (Call)" : (consState == -1 ? "持空 (Put)" : "等待共振"), text_color = consState == 1 ? color.lime : (consState == -1 ? color.red : color.silver), bgcolor = color.new(#0f172a, 0), text_size = size.small)
-    table.cell(hud, 2, 9, regBull ? "EMA200多" : "EMA200空", text_color = regBull ? color.lime : color.red, bgcolor = color.new(#0f172a, 0), text_size = size.tiny)
+    table.cell(hud, 2, 9, "仓位 " + str.tostring(recPosPct, "0") + "%", text_color = color.aqua, bgcolor = color.new(#0f172a, 0), text_size = size.small)
     table.cell(hud, 3, 9, "SL " + (not na(refSL) ? str.tostring(refSL, "0.00") : "-"), text_color = color.yellow, bgcolor = color.new(#0f172a, 0), text_size = size.small)

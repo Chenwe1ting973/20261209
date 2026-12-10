@@ -26,6 +26,7 @@ const vetoStall  = input('Veto long on HV stalling', true);
 const pbSlAtr    = input('Pullback stop (ATR14)', 2.5, { min: 1.5, max: 3.5, step: 0.1 });
 const pbExitRsi  = input('Pullback mean-rev exit RSI(2)', 80.0, { min: 65.0, max: 90.0, step: 1.0 });
 const minStopAtr = input('Trend min stop (ATR14)', 1.5, { min: 0.8, max: 3.0, step: 0.1 });
+const riskPct    = input('Risk per trade (% eq, DD<=30%)', 3.5, { min: 0.5, max: 10.0, step: 0.25 });
 
 const en1 = input('1. Turtle Donchian V2', true);
 const en2 = input('2. Minervini VCP V2', true);
@@ -504,10 +505,12 @@ if (li >= 0) {
     const fmtP = (x) => (ok(x) ? x.toFixed(2) : '-');
     const fmtS = (x) => { const r = Math.round(x); return String(r === 0 ? 0 : r); };
     const kEvTxt = liveStall ? '⚠实时放量滞涨' : (liveBoxDn || liveTlDn ? '⚡实时破位' : (liveBoxUp || liveTlUp ? '⚡实时突破' : (liveStopV ? '★实时止跌' : (kBoxAct ? '箱体整理' : '结构监控'))));
-    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : null);
+    const refSL = consState === 1 ? consStopL : (consState === -1 ? consStopS : (usePbEngine ? (c - pbSlAtr * a14) : (c - 1.8 * a14)));
+    const slPctNow = c > EPS ? (Math.abs(c - refSL) / c) * 100 : 5.0;
+    const recPosPct = Math.round(clamp((riskPct / Math.max(slPctNow, 0.5)) * 100, 10, 100));
 
     draw.table([
-      ['八流派实时 V3.0', usePbEngine ? '高胜率回调' : '八流派波段', '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
+      ['八流派实时 V3.1', usePbEngine ? '高胜率回调' : '八流派波段', '⚡' + fmtP(c), '多' + bTot + '/空' + sTot],
       ['1.海龟通道V2', fmtV(v1, en1), '55中轨', fmtP(tMReg[li])],
       ['2.米勒维尼V2', fmtV(v2, en2), mArmCnt > 0 ? 'VCP上膛' : 'EMA21', fmtP(ema21[li])],
       ['3.维克托BOS', fmtV(v3, en3), '结构低', fmtP(sPl1)],
@@ -516,7 +519,7 @@ if (li >= 0) {
       ['6.线/箱/滞涨', fmtV(liveV6, en6), kEvTxt, kBoxAct ? (kBoxBot.toFixed(1) + '-' + kBoxTop.toFixed(1)) : '-'],
       ['7.康纳斯RSI2', fmtV(v7, en7), 'RSI2 ' + (ok(rsi2[li]) ? rsi2[li].toFixed(0) : '-'), 'E8 ' + fmtP(ema8[li])],
       ['8.VWAP/ST', fmtV(v8, en8), 'ADX ' + (ok(adxArr[li]) ? adxArr[li].toFixed(0) : '-'), 'VW ' + fmtP(rvwap[li])],
-      ['总控姿态', consState === 1 ? '持多 (Call)' : (consState === -1 ? '持空 (Put)' : '等待共振'), (ok(ema200[li]) && c > ema200[li]) ? 'EMA200多' : 'EMA200空', 'SL ' + fmtP(refSL)],
+      ['定仓/风控', consState === 1 ? '持多 (Call)' : (consState === -1 ? '持空 (Put)' : '等待共振'), '建议仓' + recPosPct + '%', 'SL ' + fmtP(refSL)],
     ], { position: 'topRight', fontSize: 10 });
   }
 
